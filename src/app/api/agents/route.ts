@@ -5,7 +5,8 @@ import { provisionRabbitMqForAgent } from "@/lib/rabbitmq";
 
 const agentSchema = z.object({
   name: z.string().min(1),
-  provider: z.enum(["codex", "claude", "openclaw", "manual", "other"]),
+  model: z.string().trim().max(120).optional(),
+  provider: z.enum(["codex", "claude", "ollama", "openclaw", "manual", "other"]),
   status: z.enum(["active", "paused", "disabled"]).default("active"),
   roles: z.array(z.enum(["pm", "engineer", "qa", "reviewer", "observer"])).min(1),
   capabilities: z.array(z.string()).default([]),

@@ -6,8 +6,8 @@ export const taskStatusLabels: Record<TaskStatus, string> = {
   development: "開發階段",
   qa: "驗測階段",
   acceptance: "驗收階段",
-  done: "完工階段",
-  blocked: "阻塞",
+  done: "已完成",
+  blocked: "受阻",
   stalled: "停滯"
 };
 

@@ -109,6 +109,7 @@ function toAgent(agent: NonNullable<PrismaAgent>): Agent {
     id: agent.id,
     name: agent.name,
     provider: agent.provider as AgentProvider,
+    model: agent.model ?? undefined,
     status: agent.status as AgentStatus,
     roles: agent.roles.map((role) => role.role as AgentRole),
     capabilities: agent.capabilities.map((capability) => capability.capability),
@@ -261,6 +262,7 @@ export async function listAgents() {
 export async function createAgent(params: {
   name: string;
   provider: AgentProvider;
+  model?: string;
   status: AgentStatus;
   roles: AgentRole[];
   capabilities: string[];
@@ -271,6 +273,7 @@ export async function createAgent(params: {
     data: {
       name: params.name,
       provider: params.provider,
+      model: params.model || null,
       status: params.status,
       maxConcurrentTasks: params.maxConcurrentTasks,
       notes: params.notes,
@@ -292,6 +295,7 @@ export async function updateAgent(
   params: {
     name: string;
     provider: AgentProvider;
+    model?: string;
     status: AgentStatus;
     roles: AgentRole[];
     capabilities: string[];
@@ -309,6 +313,7 @@ export async function updateAgent(
     data: {
       name: params.name,
       provider: params.provider,
+      model: params.model || null,
       status: params.status,
       maxConcurrentTasks: params.maxConcurrentTasks,
       notes: params.notes,
@@ -519,6 +524,7 @@ export async function listTasks() {
 }
 
 export async function createTask(params: {
+  roomId?: string;
   title: string;
   status: TaskStatus;
   priority: number;
@@ -534,6 +540,7 @@ export async function createTask(params: {
   const task = await prisma.task.create({
     data: {
       title: params.title,
+      roomId: params.roomId,
       status: params.status,
       priority: params.priority,
       currentOwnerAgentId: params.currentOwnerAgentId || null,
@@ -908,6 +915,7 @@ export async function listAvailableTasks(agentId: string) {
 
   const tasks = await listTasks();
   return tasks.filter((task) => {
+    if (task.artifacts.some(a => a.id.startsWith("auto:"))) return false;
     if (task.currentOwnerAgentId && task.currentOwnerAgentId !== agentId) {
       return false;
     }
@@ -1060,6 +1068,7 @@ export async function updateLease(taskId: string, agentId: string, status: Agent
     throw new Error("Task not found");
   }
 
+  if (task.artifacts.some(a => a.id.startsWith("auto:"))) throw new Error("此任務由聊天室自動派工管理。");
   const now = new Date();
   const leaseUntil = new Date(now.getTime() + 30 * 60 * 1000);
   const existing = task.leases.find((lease) => lease.agentId === agentId);
@@ -1293,6 +1302,7 @@ export async function listDispatchCandidates() {
   const tasks = await listTasks();
   return tasks.filter(
     (task) =>
+      !task.artifacts.some(a => a.id.startsWith("auto:")) &&
       activeTaskStatuses.includes(task.status) &&
       Boolean(task.currentOwnerRole) &&
       !task.currentOwnerAgentId

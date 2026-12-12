@@ -1,3 +1,6 @@
+import { BotFace } from "@/components/chat-bots";
+import { label } from "@/lib/ui-text";
+import { formatDateTime } from "@/lib/activity";
 import Link from "next/link";
 import { Bot, PauseCircle, Plus, UserRoundCheck } from "lucide-react";
 import { listAgents, listTasks } from "@/lib/db";
@@ -11,12 +14,12 @@ export default async function AgentsPage() {
     <>
       <section className="page-heading">
         <div>
-          <h1>Agent Admin</h1>
-          <p>Manage agent providers, roles, capabilities, status, and workload limits.</p>
+          <h1>成員管理</h1>
+          <p>設定模型來源、角色、工具權限、啟用狀態及可同時執行的任務數。</p>
         </div>
         <Link className="button primary" href="/agents/new">
           <Plus size={16} />
-          New agent
+          新增成員
         </Link>
       </section>
 
@@ -27,20 +30,22 @@ export default async function AgentsPage() {
 
           return (
             <article className="agent-row" key={agent.id}>
-              <div>
-                <h2>{agent.name}</h2>
-                <p className="muted">{agent.provider}</p>
+              <div className="agent-name">
+                <span className={"avatar "+agent.roles[0]}><BotFace role={agent.roles[0]} size={34}/></span>
+                <div><h2>{agent.name}</h2>
+                  <p className="muted">{label(agent.provider)} {agent.model || (["claude","codex"].includes(agent.provider) ? "· 自動選擇":"")}</p>
+                </div>
               </div>
               <div className="stack">
                 <div className="inline-list">
                   {agent.roles.map((role) => (
                     <span className="pill" key={role}>
-                      {role}
+                      {label(role)}
                     </span>
                   ))}
                 </div>
                 <div className="inline-list">
-                  {agent.capabilities.map((capability) => (
+                  {agent.capabilities.filter(c=>!c.startsWith("board:")).map((capability) => (
                     <span className="pill" key={capability}>
                       {capability}
                     </span>
@@ -50,13 +55,16 @@ export default async function AgentsPage() {
               <div className="stack">
                 <span className="inline-list">
                   <Icon size={16} />
-                  {agent.status}
+                  {label(agent.status)}
                 </span>
-                <span className="muted">{agent.hasApiToken ? "API token enabled" : "No API token"}</span>
-                {agent.tokenLastUsedAt ? <span className="muted">Used {agent.tokenLastUsedAt}</span> : null}
-                <span className="muted">{ownedTasks.length} active task</span>
+                <span className="muted">{agent.hasApiToken ? "已啟用 API 權杖" : "未設定 API 權杖"}</span>
+                {agent.tokenLastUsedAt ? <span className="muted">上次使用 {formatDateTime(agent.tokenLastUsedAt)}</span> : null}
+                <span className="muted">負責 {ownedTasks.length} 項任務</span>
+              </div>
+              <div className="stack agent-actions">
+                {["codex","claude","ollama"].includes(agent.provider) && <Link className="button primary" href={"/?agent="+agent.id}>模型與工具權限</Link>}
                 <Link className="button" href={`/agents/${agent.id}/edit`}>
-                  Edit / connect
+                  編輯與連線
                 </Link>
               </div>
             </article>

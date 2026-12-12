@@ -1,3 +1,4 @@
+import { label, systemText } from "@/lib/ui-text";
 import { taskStatusLabels } from "./workflow";
 import type { Task } from "./types";
 
@@ -18,9 +19,9 @@ export function taskActivity(task: Task): ActivityItem[] {
       at: transition.createdAt,
       type: "transition",
       title: transition.fromStatus
-        ? `${taskStatusLabels[transition.fromStatus]} -> ${taskStatusLabels[transition.toStatus]}`
-        : `Created in ${taskStatusLabels[transition.toStatus]}`,
-      body: transition.reason
+        ? `${taskStatusLabels[transition.fromStatus]} → ${taskStatusLabels[transition.toStatus]}`
+        : `已建立任務 · ${taskStatusLabels[transition.toStatus]}`,
+      body: systemText(transition.reason)
     });
   }
 
@@ -29,7 +30,7 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `question-${question.id}`,
       at: question.createdAt,
       type: "question",
-      title: question.status === "answered" ? "Question answered" : "Question opened",
+      title: question.status === "answered" ? "已回覆問題" : question.status === "cancelled" ? "已取消問題" : "提出問題",
       body: question.answer ? `${question.question} / ${question.answer}` : question.question
     });
   }
@@ -39,7 +40,7 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `decision-${decision.id}`,
       at: decision.createdAt,
       type: "decision",
-      title: `Decision by ${decision.decidedBy}`,
+      title: `決策者 · ${label(decision.decidedBy)}`,
       body: decision.decision
     });
   }
@@ -49,8 +50,8 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `comment-${comment.id}`,
       at: comment.createdAt,
       type: comment.authorType === "system" ? "transition" : "artifact",
-      title: `${comment.authorType} comment`,
-      body: comment.body
+      title: `${label(comment.authorType)}留言`,
+      body: systemText(comment.body)
     });
   }
 
@@ -59,7 +60,7 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `qa-${report.id}`,
       at: report.createdAt,
       type: "qa",
-      title: `QA report: ${report.recommendation}`,
+      title: `驗測報告 · ${label(report.recommendation)}`,
       body: report.summary
     });
   }
@@ -69,8 +70,8 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `progress-${report.id}`,
       at: report.createdAt,
       type: "artifact",
-      title: `Progress: ${report.workerStatus}`,
-      body: report.nextAction ? `${report.summary} / Next: ${report.nextAction}` : report.summary
+      title: `進度回報 · ${label(report.workerStatus)}`,
+      body: report.nextAction ? `${report.summary} · 下一步 ${report.nextAction}` : report.summary
     });
   }
 
@@ -79,7 +80,7 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `acceptance-${report.id}`,
       at: report.createdAt,
       type: "acceptance",
-      title: `Acceptance: ${report.decision}`,
+      title: `驗收報告 · ${label(report.decision)}`,
       body: report.reason ? `${report.summary} / ${report.reason}` : report.summary
     });
   }
@@ -89,7 +90,7 @@ export function taskActivity(task: Task): ActivityItem[] {
       id: `artifact-${artifact.id}`,
       at: artifact.createdAt,
       type: "artifact",
-      title: `Artifact: ${artifact.title}`
+      title: `交付項目 · ${artifact.title}`
     });
   }
 

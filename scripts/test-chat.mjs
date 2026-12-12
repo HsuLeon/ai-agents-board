@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { once } from "node:events";
+
+const db = join(mkdtempSync(join(tmpdir(), "aab-test-")), "test.db");
+writeFileSync(db, "", { flag:"wx" });
+const env = {...process.env, DATABASE_URL: "file:"+db.replaceAll("\\","/"), AAB_LOCAL_CHAT: "1", AAB_DELIVERIES:join(db,"..","deliveries")};
+execFileSync(process.execPath, ["node_modules/prisma/build/index.js","db","push","--skip-generate"], {env});
+const dispatch = process.argv.includes("--dispatch");
+const app = spawn(process.execPath, [...(dispatch ? ["--require","./scripts/dispatch-fixture.cjs"] : []), "node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3318"],
+  {env, stdio: ["ignore","pipe","inherit"], windowsHide:true});
+const base = "http://127.0.0.1:3318";
+async function call(data, expected=200, origin=base) {
+  const res = await fetch(base+"/api/chat", {method:"POST", headers:{"content-type":"application/json","x-board-chat":"1", origin},body:JSON.stringify(data)});
+  const body = await res.json();
+  assert.equal(res.status, expected, body.error);
+  return body;
+}
+try {
+  await Promise.race([once(app, "exit").then(() => {throw Error("Cannot start test server");}),
+    (async () => {
+      for (let i=0;i<100;i++) {
+        if ((await fetch(base).catch(()=>null))?.ok) return;
+        await wait(150);
+      }
+      throw Error("Timeout");
+    })()
+  ]);
+  assert.equal((await call({action:"load"})).rooms.length,0);
+  await call({action:"load"},403,"https://example.org");
+  const health = await call({action:"health"});
+  console.log("Health", health);
+  const {id:roomId} = await call({action:"room",name:"測試討論"});
+  const {id:other} = await call({action:"room",name:"其他討論"});
+  const model = health.models.find(n=>n==="gemma4:e4b") ?? health.models[0] ?? "local-test";
+  const targets = [];
+  for (const [name,role,provider,source] of [["Mia","pm","ollama","Ollama · "+model],["Kai","engineer","codex","ChatGPT"],["Luna","qa","ollama","Ollama · "+model],["Alex","reviewer","claude","Claude"]]) {
+    const {id} = await call({action:"member", name, roles:[role],provider,model:provider==="ollama"?model:"",status:"active",notes:""});
+    targets.push({id,source});
+  }
+  const payload = {action:"send",roomId,body:"這是連線測試，只回覆 OK 兩個字母。",targets};
+  await call({...payload,targets:[{id:targets[0].id,source:"Claude"}]},409);
+  const {id:messageId} = await call(payload);
+  const reply = {action:"reply",roomId,messageId,agentId:targets[0].id};
+  await call({...reply, roomId:other},409);
+  await call({action:"task",roomId,title:"測試工作",goal:"測試說明",agentId:targets[1].id,role:"qa",criteria:""},400);
+  if (process.argv.includes("--local") || process.argv.includes("--codex") || process.argv.includes("--claude")) {
+    for (const {id,source} of targets) {
+      if (!process.argv.includes(source==="ChatGPT" ? "--codex" : source==="Claude" ? "--claude" : "--local")) continue;
+      const q = {...reply,agentId:id};
+      const answer = await call(q);
+      assert.ok(answer.body.trim());
+      assert.ok(answer.source.startsWith(source));
+      assert.equal(answer.agentId, id);
+      console.log(source,answer.author,answer.body.slice(0,80));
+      assert.equal((await call(q)).id,answer.id);
+    }
+  }
+  const task = await call({action:"task",roomId,title:"測試工作",goal:"測試說明",agentId:targets[1].id,role:"engineer",criteria:"可建立任務"});
+  const state = await call({action:"load",roomId});
+  assert.equal(state.tasks[0].id,task.id);
+  assert.equal(state.tasks[0].currentOwnerAgentId,targets[1].id);
+  assert.equal((await call({action:"load",roomId:other})).messages.length,0);
+  assert.equal((await call({action:"load",roomId:other})).tasks.length,0);
+  const routes=["/", "/archives","/dashboard","/board","/tasks/"+task.id,"/tasks/"+task.id+"/edit",
+    "/tasks/new","/agents","/agents/new","/agents/"+targets[0].id+"/edit","/blocked","/questions",
+    "/reports","/reports?type=qa","/reports?type=acceptance","/events","/orchestrator","/worker","/watchdog","/api-docs"];
+  for (const route of routes) {
+    const res=await fetch(base+route);
+    assert.equal(res.status,200,route);
+    const html=(await res.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"");
+    assert.equal(html.match(/<aside class="rail"/g)?.length,1,route);
+    assert.doesNotMatch(html,/class="(?:topbar|app-shell)"/,route);
+    for(const href of ["/dashboard","/reports","/questions","/api-docs","/archives"]) assert.ok(html.includes('href="'+href+'"'),route+" "+href);
+    if(route==="/tasks/"+task.id) assert.ok(html.includes('href="/?room='+roomId+'"'));
+    if(route==="/worker") assert.match(html,/aria-expanded="true" aria-controls="more-tools"/);
+  }
+  console.log("Shared workspace, deep links and report filters passed");
+  const find = (rooms,id)=>rooms.find(room=>room.id===id);
+  const manage = (action,room,expected=200,confirmId=room.id) =>
+    call({action,roomId:room.id,updatedAt:room.updatedAt,confirmId},expected);
+  const main = find(state.rooms,roomId);
+  await manage("deleteArchive",main,409);
+  await manage("archiveRoom",main);
+  const first = await call({action:"load"});
+  assert.equal(first.roomId,other);
+  assert.equal(first.rooms.length,1);
+  const archived = find(first.archives,roomId);
+  assert.equal(archived.name,"測試討論");
+  assert.equal(archived._count.messages,state.messages.length);
+  assert.equal(archived._count.tasks,1);
+  assert.deepEqual((await call({action:"load",roomId})).messages,state.messages);
+  await call(payload,409);
+  await manage("deleteArchive",archived,400,other);
+  await manage("restoreRoom",archived);
+  await manage("deleteArchive",archived,409);
+  const restored = await call({action:"load",roomId});
+  assert.deepEqual(restored.messages,state.messages);
+  await manage("archiveRoom",find(restored.rooms,roomId));
+  await manage("archiveRoom",find(restored.rooms,other));
+  const allArchived = await call({action:"load"});
+  assert.equal(allArchived.roomId,"");
+  assert.equal(allArchived.archives.length,2);
+  await manage("deleteArchive",find(allArchived.archives,roomId));
+  const afterDelete = await call({action:"load",indexOnly:true});
+  assert.deepEqual(afterDelete.archives.map(room=>room.id),[other]);
+  assert.equal((await fetch(base+"/tasks/"+task.id)).status,200);
+  await manage("restoreRoom",afterDelete.archives[0]);
+  assert.equal((await call({action:"load"})).roomId,other);
+  console.log("Archive isolation, restore, confirmation and task retention passed");
+  if (dispatch) await (await import("./test-dispatch.mjs")).testDispatch(call,base);
+  console.log("Chat smoke test passed");
+} finally {
+  app.kill();
+}

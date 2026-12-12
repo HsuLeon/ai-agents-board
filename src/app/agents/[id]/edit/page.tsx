@@ -1,3 +1,7 @@
+import { label, systemText } from "@/lib/ui-text";
+import { formatDateTime } from "@/lib/activity";
+import { boardCapabilities } from "@/lib/dispatch";
+import { AdminModel, AdminRoles } from "@/components/model-settings";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 import { BookOpenCheck, KeyRound, PlugZap, SquareTerminal } from "lucide-react";
@@ -9,9 +13,8 @@ import type { AgentProvider, AgentRole, AgentStatus } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-const providers: AgentProvider[] = ["codex", "claude", "openclaw", "manual", "other"];
+const providers: AgentProvider[] = ["codex", "claude", "ollama", "openclaw", "manual", "other"];
 const statuses: AgentStatus[] = ["active", "paused", "disabled"];
-const roles: AgentRole[] = ["pm", "engineer", "qa", "reviewer", "observer"];
 
 export default async function EditAgentPage({
   params,
@@ -48,10 +51,12 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
     const selectedRoles = checkedValues(formData, "roles") as AgentRole[];
     await updateAgent(id, {
       name: String(formData.get("name") ?? "").trim(),
+      model: optionalString(formData.get("model")),
       provider: String(formData.get("provider") ?? "other") as AgentProvider,
       status: String(formData.get("status") ?? "active") as AgentStatus,
       roles: selectedRoles.length > 0 ? selectedRoles : ["observer"],
-      capabilities: lines(formData.get("capabilities")),
+      capabilities: [...new Set(lines(formData.get("capabilities")).filter(c=>!c.startsWith("board:"))),
+        ...boardCapabilities(String(formData.get("toolMode")),checkedValues(formData,"tools"))],
       maxConcurrentTasks: Number(formData.get("maxConcurrentTasks") ?? 1),
       notes: optionalString(formData.get("notes"))
     });
@@ -79,7 +84,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
       const result = await provisionRabbitMqForAgent(currentAgent);
       target = `/agents/${id}/edit?rabbitmqStatus=${encodeURIComponent(result.status)}&rabbitmqMessage=${encodeURIComponent(result.message)}`;
     } catch (provisionError) {
-      target = `/agents/${id}/edit?error=${encodeURIComponent(provisionError instanceof Error ? provisionError.message : "RabbitMQ provisioning failed")}`;
+      target = `/agents/${id}/edit?error=${encodeURIComponent(provisionError instanceof Error ? provisionError.message : "無法建立 RabbitMQ 佇列")}`;
     }
 
     redirect(target);
@@ -98,7 +103,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
       const result = await deprovisionRabbitMqForAgent(currentAgent);
       target = `/agents/${id}/edit?rabbitmqStatus=${encodeURIComponent(result.status)}&rabbitmqMessage=${encodeURIComponent(result.message)}`;
     } catch (deprovisionError) {
-      target = `/agents/${id}/edit?error=${encodeURIComponent(deprovisionError instanceof Error ? deprovisionError.message : "RabbitMQ deprovisioning failed")}`;
+      target = `/agents/${id}/edit?error=${encodeURIComponent(deprovisionError instanceof Error ? deprovisionError.message : "無法移除 RabbitMQ 佇列")}`;
     }
 
     redirect(target);
@@ -108,7 +113,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
     "use server";
 
     if (String(formData.get("confirmDelete") ?? "").trim() !== id) {
-      redirect(`/agents/${id}/edit?error=${encodeURIComponent("Type the agent id to confirm deletion.")}`);
+      redirect(`/agents/${id}/edit?error=${encodeURIComponent("請輸入完整的成員 ID 以確認刪除。")}`);
     }
 
     const currentAgent = await getAgent(id);
@@ -121,7 +126,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
       await deprovisionRabbitMqForAgent(currentAgent);
       await deleteAgent(id);
     } catch (deleteError) {
-      target = `/agents/${id}/edit?error=${encodeURIComponent(deleteError instanceof Error ? deleteError.message : "Delete agent failed")}`;
+      target = `/agents/${id}/edit?error=${encodeURIComponent(deleteError instanceof Error ? deleteError.message : "無法刪除成員")}`;
     }
 
     redirect(target);
@@ -131,7 +136,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
     <>
       <section className="page-heading">
         <div>
-          <h1>Edit Agent</h1>
+          <h1>編輯成員</h1>
           <p>{agent.name}</p>
         </div>
       </section>
@@ -140,52 +145,33 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
         <div className="panel">
           <form className="form" action={updateAgentAction}>
             <div className="field">
-              <label htmlFor="name">Name</label>
+              <label htmlFor="name">名稱</label>
               <input id="name" name="name" required defaultValue={agent.name} />
             </div>
 
             <div className="grid-two">
+              <AdminModel providers={providers} initial={agent.provider} model={agent.model}/>
               <div className="field">
-                <label htmlFor="provider">Provider</label>
-                <select id="provider" name="provider" defaultValue={agent.provider}>
-                  {providers.map((provider) => (
-                    <option key={provider} value={provider}>
-                      {provider}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="status">Status</label>
+                <label htmlFor="status">狀態</label>
                 <select id="status" name="status" defaultValue={agent.status}>
                   {statuses.map((status) => (
                     <option key={status} value={status}>
-                      {status}
+                      {label(status)}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <div className="field">
-              <span className="field-label">Roles</span>
-              <div className="checkbox-grid">
-                {roles.map((role) => (
-                  <label key={role}>
-                    <input name="roles" type="checkbox" value={role} defaultChecked={agent.roles.includes(role)} />
-                    {role}
-                  </label>
-                ))}
-              </div>
+            <AdminRoles caps={agent.capabilities} initial={agent.roles}/>
+
+          <div className="field">
+              <label htmlFor="capabilities">技能標籤（每行一項）</label>
+              <textarea id="capabilities" name="capabilities" defaultValue={agent.capabilities.filter(c=>!c.startsWith("board:")).join("\n")} />
             </div>
 
             <div className="field">
-              <label htmlFor="capabilities">Capabilities</label>
-              <textarea id="capabilities" name="capabilities" defaultValue={agent.capabilities.join("\n")} />
-            </div>
-
-            <div className="field">
-              <label htmlFor="maxConcurrentTasks">Max concurrent tasks</label>
+              <label htmlFor="maxConcurrentTasks">同時執行的任務上限</label>
               <input
                 id="maxConcurrentTasks"
                 name="maxConcurrentTasks"
@@ -196,74 +182,74 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
             </div>
 
             <div className="field">
-              <label htmlFor="notes">Notes</label>
+              <label htmlFor="notes">角色指示</label>
               <textarea id="notes" name="notes" defaultValue={agent.notes ?? ""} />
             </div>
 
             <div className="actions">
               <button className="button primary" type="submit">
-                Save agent
+                儲存設定
               </button>
             </div>
           </form>
         </div>
 
         <aside className="stack">
-          {error ? <div className="connection-result connection-result-error">{error}</div> : null}
+          {error ? <div className="connection-result connection-result-error">{systemText(error)}</div> : null}
           {rabbitmqStatus ? (
             <div className="connection-result connection-result-ok">
-              <strong>RabbitMQ {rabbitmqStatus}</strong>
-              <p>{rabbitmqMessage}</p>
+              <strong>RabbitMQ {label(rabbitmqStatus ?? "")}</strong>
+              <p>{systemText(rabbitmqMessage)}</p>
             </div>
           ) : null}
 
           <section className="panel stack">
             <h2>
-              <KeyRound size={16} /> API Token
+              <KeyRound size={16} /> API 權杖
             </h2>
             <p className="muted">
-              Worker APIs accept <code>Authorization: Bearer token</code>. The token is only shown once after reset.
+              執行端 API 支援 <code>Authorization: Bearer token</code>。重設後只會顯示一次完整權杖。
             </p>
             <div className="inline-list">
-              <span className="pill">{agent.hasApiToken ? "token enabled" : "no token"}</span>
-              {agent.tokenLastUsedAt ? <span className="pill">last used {agent.tokenLastUsedAt}</span> : null}
+              <span className="pill">{agent.hasApiToken ? "已啟用權杖" : "未設定權杖"}</span>
+              {agent.tokenLastUsedAt ? <span className="pill">上次使用 {formatDateTime(agent.tokenLastUsedAt)}</span> : null}
             </div>
             {token ? (
               <div className="field">
-                <label htmlFor="api-token">New token</label>
+                <label htmlFor="api-token">新權杖</label>
                 <textarea id="api-token" readOnly value={token} />
               </div>
             ) : (
-              <p className="muted">Reset the token to generate a one-time plaintext token for this agent.</p>
+              <p className="muted">重設後會產生新的權杖，請立即複製並妥善保存。</p>
             )}
             <form action={resetTokenAction}>
               <button className="button danger" type="submit">
-                Reset API token
+                重設 API 權杖
               </button>
             </form>
           </section>
 
           <section className="panel stack">
             <h2>
-              <PlugZap size={16} /> Connection Setup
+              <PlugZap size={16} /> 連線設定
             </h2>
             <div className="connection-grid">
               <div>
-                <span className="muted">Agent ID</span>
+                <span className="muted">成員 ID</span>
                 <strong>{agent.id}</strong>
               </div>
               <div>
-                <span className="muted">API base URL</span>
+                <span className="muted">API 基底網址</span>
                 <strong>{apiBaseUrl}</strong>
               </div>
             </div>
             <div className="inline-list">
               {agent.roles.map((role) => (
                 <span className="pill" key={role}>
-                  {role}
+                  {label(role)}
                 </span>
               ))}
-              {agent.capabilities.map((capability) => (
+              {agent.capabilities.filter(c=>!c.startsWith("board:")).map((capability) => (
                 <span className="pill" key={capability}>
                   {capability}
                 </span>
@@ -279,7 +265,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
               <pre>{powershellExample}</pre>
             </div>
             <div>
-              <strong>Inbox API</strong>
+              <strong>收件匣 API</strong>
               <pre>{inboxCurlExample}</pre>
               <pre>{inboxPowerShellExample}</pre>
             </div>
@@ -289,31 +275,30 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
           <section className="panel stack">
             <h2>
-              <PlugZap size={16} /> RabbitMQ Queue
+              <PlugZap size={16} /> RabbitMQ 佇列
             </h2>
             <p className="muted">
-              RabbitMQ is used only as a wake-up trigger. The adapter must read <code>/api/agents/me/inbox</code> after
-              receiving a wake signal.
+              RabbitMQ 只負責發送喚醒通知。介接程式收到通知後，必須讀取 <code>/api/agents/me/inbox</code> 以取得最新任務。
             </p>
             <div className="connection-grid">
               <div>
-                <span className="muted">Queue</span>
+                <span className="muted">佇列</span>
                 <strong>{rabbitMqQueueName}</strong>
               </div>
               <div>
-                <span className="muted">Routing key</span>
+                <span className="muted">路由鍵</span>
                 <strong>agent.{agent.id}</strong>
               </div>
             </div>
             <div className="actions">
               <form action={provisionRabbitMqAction}>
                 <button className="button" type="submit">
-                  Provision queue
+                  建立佇列
                 </button>
               </form>
               <form action={deprovisionRabbitMqAction}>
                 <button className="button danger" type="submit">
-                  Deprovision queue
+                  刪除佇列
                 </button>
               </form>
             </div>
@@ -321,37 +306,37 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
           <section className="panel stack">
             <h2>
-              <SquareTerminal size={16} /> Try It
+              <SquareTerminal size={16} /> 測試工具
             </h2>
             <div className="actions">
               <Link className="button" href="/worker">
-                Worker inbox
+                執行端收件匣
               </Link>
               <Link className="button" href="/api-docs">
                 <BookOpenCheck size={16} />
-                API Docs
+                API 文件
               </Link>
             </div>
           </section>
 
           <section className="panel stack">
-            <h2>Delete Agent</h2>
+            <h2>刪除成員</h2>
             <p className="muted">
-              Delete will deprovision this agent's RabbitMQ queue first. Agents with active task leases cannot be deleted.
+              刪除成員時會先移除對應的 RabbitMQ 佇列。仍有有效任務租約的成員無法刪除。
             </p>
             {deletionBlockers.length > 0 ? (
               <div className="connection-result connection-result-error">
-                <strong>Deletion blocked</strong>
-                <p>{deletionBlockers.length} active task lease(s) must be released or reassigned first.</p>
+                <strong>暫時無法刪除</strong>
+                <p>{deletionBlockers.length} 筆有效的任務租約需先釋出或重新指派。</p>
               </div>
             ) : null}
             <form className="form" action={deleteAgentAction}>
               <label className="field" htmlFor="confirmDelete">
-                <span>Type agent id to confirm</span>
+                <span>輸入成員 ID 以確認刪除</span>
                 <input id="confirmDelete" name="confirmDelete" placeholder={agent.id} />
               </label>
               <button className="button danger" type="submit" disabled={deletionBlockers.length > 0}>
-                Delete agent and queue
+                刪除成員及佇列
               </button>
             </form>
           </section>

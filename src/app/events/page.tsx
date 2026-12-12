@@ -1,3 +1,4 @@
+import { label, systemText } from "@/lib/ui-text";
 import Link from "next/link";
 import { BellRing } from "lucide-react";
 import { listAgentEvents } from "@/lib/db";
@@ -12,34 +13,34 @@ export default async function AgentEventsPage() {
     <>
       <section className="page-heading">
         <div>
-          <h1>Agent Events</h1>
-          <p>RabbitMQ wake events are recorded here before or after publish, so adapters and PM can inspect delivery.</p>
+          <h1>事件紀錄</h1>
+          <p>查看 RabbitMQ 的喚醒通知及發送結果，追蹤派工訊息的發送狀態。</p>
         </div>
         <Link className="button" href="/api-docs">
-          API Docs
+          API 文件
         </Link>
       </section>
 
       <section className="panel">
         <h2>
-          <BellRing size={16} /> Event Outbox
+          <BellRing size={16} /> 事件發送紀錄
         </h2>
         <div className="stack">
-          {events.length === 0 ? <p className="muted">No agent events yet.</p> : null}
+          {events.length === 0 ? <p className="muted">尚無成員事件。</p> : null}
           {events.map((event) => (
             <article className="report-card" key={event.id}>
               <div className="inline-list">
-                <span className="pill">{event.type}</span>
+                <span className="pill">{label(event.type)}</span>
                 <span className={event.publishStatus === "failed" ? "pill status-blocked" : "pill"}>
-                  {event.publishStatus}
+                  {label(event.publishStatus)}
                 </span>
-                {event.targetAgentId ? <span className="pill">agent {event.targetAgentId}</span> : null}
-                {event.targetRole ? <span className="pill">role {event.targetRole}</span> : null}
-                {event.taskId ? <span className="pill">task {event.taskId}</span> : null}
-                {event.questionId ? <span className="pill">question {event.questionId}</span> : null}
+                {event.targetAgentId ? <span className="pill">成員 {event.targetAgentId}</span> : null}
+                {event.targetRole ? <span className="pill">角色 {label(event.targetRole)}</span> : null}
+                {event.taskId ? <span className="pill">任務 {event.taskId}</span> : null}
+                {event.questionId ? <span className="pill">問題 {event.questionId}</span> : null}
               </div>
-              <strong>{event.reason ?? "Wake event"}</strong>
-              {event.publishMessage ? <p className="muted">{event.publishMessage}</p> : null}
+              <strong>{systemText(event.reason ?? "喚醒通知")}</strong>
+              {event.publishMessage ? <p className="muted">{systemText(event.publishMessage)}</p> : null}
               <time dateTime={event.createdAt}>{formatDateTime(event.createdAt)}</time>
               <pre>{JSON.stringify(event.payload, null, 2)}</pre>
             </article>

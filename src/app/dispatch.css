@@ -1,0 +1,33 @@
+.studio .topic .start-flow {margin-left:auto;border-radius:8px;border:1px solid #c9d9ff;color:#2858c9;background:#f3f7ff;white-space:nowrap;padding:7px 12px;font-weight:600;font-size:13px}
+.studio .topic .start-flow:hover {background:#e6edff}
+.studio header .start-flow + .tool {margin-left:0}
+.studio .flow-panel {padding:12px clamp(16px,3vw,48px);background:#f7faff;border-bottom:1px solid #dce6f8;overflow-wrap:anywhere}
+.flow-actions {display:flex;flex-wrap:wrap;align-items:center;gap:9px;font-size:13px}
+.flow-actions a {color:#3958a0;text-decoration:underline;text-underline-offset:3px}
+.flow-actions b {margin-right:auto}
+.flow-actions button {padding:4px 8px;border-radius:6px;color:#2456c4;background:#e4edff;font-weight:600}
+.flow-actions .stop-flow {background:white;border:1px solid #f3ced3;color:#b1263e}
+.flow-actions .stop-flow:hover {background:#ffeaec}
+.flow-panel ol {display:flex;flex-wrap:wrap;gap:6px 15px;list-style:none;margin:9px 0 0;padding:0;font-size:12px;color:#72829a}
+.flow-panel li {display:flex;align-items:center;gap:5px}
+.flow-panel li.now,.studio .person .working {color:#2459d9;font-weight:600}
+.flow-panel .passed {color:#087660}
+.flow-panel li.now i {background:#396af2;box-shadow:0 0 0 3px #dbe7ff}
+.flow-panel small {margin-top:6px}
+.flow-panel.failed,.flow-panel.cancelled {background:#fff7f4}
+.studio .archived {background:#f6f7fb;padding:14px;text-align:center;color:#65728c}
+@media(max-width:560px) {
+  .studio .topic .start-flow {padding:5px 8px;font-size:12px}
+  .studio .topic {gap:5px;padding:0 8px}
+  .flow-panel ol {gap:4px 9px}
+}
+.studio dialog:has(.board-tools){width:min(550px,94vw);max-height:92dvh;overflow:auto}
+.studio dialog .board-tools{display:grid;gap:9px;border:1px solid #dce4f6;background:#f6f9ff;padding:14px;border-radius:12px}
+.studio dialog .board-tools small{line-height:1.6;color:#516686}
+.studio dialog form > *, .studio dialog .pair > *{min-width:0}
+.flow-panel small {overflow-wrap:anywhere}
+.project-status {display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:#526489}
+.project-status summary {cursor:pointer;color:#295dcc}
+.project-status details {max-width:100%}
+.studio .message .byline small {min-width:0;overflow-wrap:anywhere}
+.studio dialog select{min-width:0;text-overflow:ellipsis}

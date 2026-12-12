@@ -1,3 +1,4 @@
+import { label } from "@/lib/ui-text";
 import { notFound, redirect } from "next/navigation";
 import { getTask, listAgents, updateTask } from "@/lib/db";
 import { lines, optionalString } from "@/lib/form-utils";
@@ -37,7 +38,7 @@ export default async function EditTaskPage({ params }: { params: Promise<{ id: s
     <>
       <section className="page-heading">
         <div>
-          <h1>Edit Task</h1>
+          <h1>編輯任務</h1>
           <p>{task.title}</p>
         </div>
       </section>
@@ -45,21 +46,21 @@ export default async function EditTaskPage({ params }: { params: Promise<{ id: s
       <section className="panel">
         <form className="form" action={updateTaskAction}>
           <div className="field">
-            <label htmlFor="title">Title</label>
+            <label htmlFor="title">任務名稱</label>
             <input id="title" name="title" required defaultValue={task.title} />
           </div>
 
           <div className="grid-two">
             <div className="field">
-              <label htmlFor="priority">Priority</label>
+              <label htmlFor="priority">優先順序</label>
               <input id="priority" name="priority" type="number" min="0" max="100" defaultValue={task.priority} />
             </div>
             <div className="field">
-              <label htmlFor="currentOwnerRole">Owner role</label>
+              <label htmlFor="currentOwnerRole">負責角色</label>
               <select id="currentOwnerRole" name="currentOwnerRole" defaultValue={task.currentOwnerRole ?? ""}>
                 {roles.map((role) => (
                   <option key={role || "none"} value={role}>
-                    {role || "None"}
+                    {role ? label(role) : "未指定"}
                   </option>
                 ))}
               </select>
@@ -67,9 +68,9 @@ export default async function EditTaskPage({ params }: { params: Promise<{ id: s
           </div>
 
           <div className="field">
-            <label htmlFor="currentOwnerAgentId">Owner agent</label>
+            <label htmlFor="currentOwnerAgentId">負責成員</label>
             <select id="currentOwnerAgentId" name="currentOwnerAgentId" defaultValue={task.currentOwnerAgentId ?? ""}>
-              <option value="">None</option>
+              <option value="">未指派</option>
               {agents.map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   {agent.name}
@@ -79,34 +80,34 @@ export default async function EditTaskPage({ params }: { params: Promise<{ id: s
           </div>
 
           <div className="field">
-            <label htmlFor="goal">Goal</label>
+            <label htmlFor="goal">目標</label>
             <textarea id="goal" name="goal" required defaultValue={task.context.goal} />
           </div>
 
           <div className="field">
-            <label htmlFor="background">Background</label>
+            <label htmlFor="background">背景</label>
             <textarea id="background" name="background" defaultValue={task.context.background} />
           </div>
 
           <div className="grid-two">
             <div className="field">
-              <label htmlFor="requirements">Requirements</label>
+              <label htmlFor="requirements">需求</label>
               <textarea id="requirements" name="requirements" defaultValue={task.context.requirements.join("\n")} />
             </div>
             <div className="field">
-              <label htmlFor="constraints">Constraints</label>
+              <label htmlFor="constraints">限制條件</label>
               <textarea id="constraints" name="constraints" defaultValue={task.context.constraints.join("\n")} />
             </div>
           </div>
 
           <div className="field">
-            <label htmlFor="handoffNotes">Handoff notes</label>
+            <label htmlFor="handoffNotes">交接備註</label>
             <textarea id="handoffNotes" name="handoffNotes" defaultValue={task.context.handoffNotes.join("\n")} />
           </div>
 
           <div className="actions">
             <button className="button primary" type="submit">
-              Save task
+              儲存任務
             </button>
           </div>
         </form>

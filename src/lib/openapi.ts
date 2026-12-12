@@ -562,7 +562,8 @@ export const openApiSpec = {
         properties: {
           id: { type: "string", example: "agent-engineer-01" },
           name: { type: "string", example: "Codex Engineer" },
-          provider: { type: "string", enum: ["codex", "claude", "openclaw", "manual", "other"] },
+          model: { type: "string" },
+          provider: { type: "string", enum: ["codex", "claude", "ollama", "openclaw", "manual", "other"] },
           status: { type: "string", enum: ["active", "paused", "disabled"] },
           roles: { type: "array", items: ref("AgentRole") },
           capabilities: { type: "array", items: { type: "string" } },
@@ -577,7 +578,8 @@ export const openApiSpec = {
         required: ["name", "provider", "roles"],
         properties: {
           name: { type: "string", example: "Codex Engineer" },
-          provider: { type: "string", enum: ["codex", "claude", "openclaw", "manual", "other"] },
+          model: { type: "string" },
+          provider: { type: "string", enum: ["codex", "claude", "ollama", "openclaw", "manual", "other"] },
           status: { type: "string", enum: ["active", "paused", "disabled"], default: "active" },
           roles: { type: "array", items: ref("AgentRole") },
           capabilities: { type: "array", items: { type: "string" } },

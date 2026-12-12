@@ -1,4 +1,4 @@
-export type AgentProvider = "codex" | "claude" | "openclaw" | "manual" | "other";
+export type AgentProvider = "codex" | "claude" | "ollama" | "openclaw" | "manual" | "other";
 export type AgentStatus = "active" | "paused" | "disabled";
 export type AgentRole = "pm" | "engineer" | "qa" | "reviewer" | "observer";
 
@@ -32,6 +32,7 @@ export type Agent = {
   id: string;
   name: string;
   provider: AgentProvider;
+  model?: string;
   status: AgentStatus;
   roles: AgentRole[];
   capabilities: string[];

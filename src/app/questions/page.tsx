@@ -1,3 +1,4 @@
+import { label } from "@/lib/ui-text";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 import { CheckCircle2, CircleHelp, MessageSquareReply, Search } from "lucide-react";
@@ -14,7 +15,7 @@ type QuestionItem = {
 };
 
 function agentName(agents: Agent[], id?: string) {
-  return agents.find((agent) => agent.id === id)?.name ?? id;
+  return agents.find((agent) => agent.id === id)?.name ?? (id && label(id));
 }
 
 function questionOwner(question: TaskQuestion, agents: Agent[]) {
@@ -22,7 +23,7 @@ function questionOwner(question: TaskQuestion, agents: Agent[]) {
     return agentName(agents, question.targetAgentId) ?? question.targetAgentId;
   }
 
-  return question.targetRole ?? "unassigned";
+  return label(question.targetRole ?? "unassigned");
 }
 
 function ownerKey(question: TaskQuestion) {
@@ -107,32 +108,32 @@ export default async function QuestionsPage({
     <>
       <section className="page-heading">
         <div>
-          <h1>Question Inbox</h1>
-          <p>集中處理 PM、Engineer、QA 之間的角色導向問答，避免只因需要釐清就退回上一階段。</p>
+          <h1>問題收件匣</h1>
+          <p>集中處理專案經理、工程師與測試人員之間的提問。需要釐清細節時，可直接詢問負責人。</p>
         </div>
         <div className="actions">
           <Link className="button" href="/blocked">
             <Search size={16} />
-            Attention hub
+            待處理事項
           </Link>
         </div>
       </section>
 
       <section className="metrics">
         <div className="metric">
-          <span>Open</span>
+          <span>待回覆</span>
           <strong>{openQuestions.length}</strong>
         </div>
         <div className="metric">
-          <span>Resolved</span>
+          <span>已解決</span>
           <strong>{resolvedQuestions.length}</strong>
         </div>
         <div className="metric">
-          <span>Total</span>
+          <span>問題總數</span>
           <strong>{allQuestions.length}</strong>
         </div>
         <div className="metric">
-          <span>Visible</span>
+          <span>目前顯示</span>
           <strong>{filteredQuestions.length}</strong>
         </div>
       </section>
@@ -140,7 +141,7 @@ export default async function QuestionsPage({
       <section className="grid-two">
         <div className="stack">
           <section className="panel">
-            <h2>Filters</h2>
+            <h2>篩選條件</h2>
             <div className="actions">
               {["open", "answered", "resolved", "cancelled", "all"].map((option) => (
                 <Link
@@ -148,16 +149,16 @@ export default async function QuestionsPage({
                   href={filterHref({ status: option })}
                   key={option}
                 >
-                  {option}
+                  {label(option)}
                 </Link>
               ))}
             </div>
           </section>
 
           <section className="panel">
-            <h2>Questions</h2>
+            <h2>問題清單</h2>
             <div className="stack">
-              {filteredQuestions.length === 0 ? <p className="muted">No questions match the current filters.</p> : null}
+              {filteredQuestions.length === 0 ? <p className="muted">沒有符合篩選條件的問題。</p> : null}
               {filteredQuestions.map(({ task, question }) => (
                 <article className="question-card" key={question.id}>
                   <div className="question-card-header">
@@ -165,12 +166,12 @@ export default async function QuestionsPage({
                       <div className="inline-list">
                         <span className={question.status === "open" ? "pill status-blocked" : "pill status-done"}>
                           {question.status === "open" ? <CircleHelp size={13} /> : <CheckCircle2 size={13} />}
-                          {question.status}
+                          {label(question.status)}
                         </span>
                         <StatusPill status={task.status} />
-                        <span className="pill">to {questionOwner(question, agents)}</span>
+                        <span className="pill">詢問 {questionOwner(question, agents)}</span>
                         {question.askedByAgentId ? (
-                          <span className="pill">from {agentName(agents, question.askedByAgentId)}</span>
+                          <span className="pill">提問者 {agentName(agents, question.askedByAgentId)}</span>
                         ) : null}
                       </div>
                       <h2>{question.question}</h2>
@@ -182,10 +183,10 @@ export default async function QuestionsPage({
 
                   {question.answer ? (
                     <div className="answer-box">
-                      <strong>Answer</strong>
+                      <strong>回覆內容</strong>
                       <p>{question.answer}</p>
                       <p className="muted">
-                        {question.answeredByAgentId ? `Answered by ${agentName(agents, question.answeredByAgentId)} · ` : null}
+                        {question.answeredByAgentId ? `由 ${agentName(agents, question.answeredByAgentId)} 回覆 · ` : null}
                         {question.answeredAt ? formatDateTime(question.answeredAt) : null}
                       </p>
                     </div>
@@ -195,29 +196,29 @@ export default async function QuestionsPage({
                     <form className="form" action={answerQuestionAction}>
                       <input name="questionId" type="hidden" value={question.id} />
                       <div className="field">
-                        <label htmlFor={`answer-${question.id}`}>Answer</label>
+                        <label htmlFor={`answer-${question.id}`}>回覆內容</label>
                         <textarea id={`answer-${question.id}`} name="answer" placeholder="輸入回覆內容" />
                       </div>
                       <div className="checkbox-grid">
                         <label>
                           <input name="createDecision" type="checkbox" />
-                          Also write decision
+                          同時記錄為決策
                         </label>
                       </div>
                       <div className="actions">
                         <button className="button primary" type="submit">
                           <MessageSquareReply size={16} />
-                          Answer and resolve
+                          回覆並結案
                         </button>
                         <Link className="button" href={`/tasks/${task.id}`}>
-                          Open task
+                          查看任務
                         </Link>
                       </div>
                     </form>
                   ) : (
                     <div className="actions">
                       <Link className="button" href={`/tasks/${task.id}`}>
-                        Open task
+                        查看任務
                       </Link>
                     </div>
                   )}
@@ -229,10 +230,10 @@ export default async function QuestionsPage({
 
         <aside className="stack">
           <section className="panel">
-            <h2>Open By Owner</h2>
+            <h2>各負責人的待回覆問題</h2>
             <div className="stack">
               <Link className={owner === "all" ? "attention-row active" : "attention-row"} href={filterHref({ owner: "all" })}>
-                <span>All owners</span>
+                <span>所有負責人</span>
                 <strong>{openQuestions.length}</strong>
               </Link>
               {Object.entries(ownerCounts).map(([key, count]) => (
@@ -249,16 +250,16 @@ export default async function QuestionsPage({
           </section>
 
           <section className="panel subtle-panel">
-            <h2>Routing Guidance</h2>
+            <h2>提問與退回原則</h2>
             <div className="stack">
               <p>
-                <strong>QA to Engineer:</strong> 測試環境、實作細節、測試證據不清楚時，先問工程師。
+                <strong>測試人員詢問工程師</strong> 測試環境、實作細節、測試證據不清楚時，先問工程師。
               </p>
               <p>
-                <strong>Engineer to PM:</strong> 需求或產品行為不清楚時，問 PM。
+                <strong>工程師詢問專案經理</strong> 需求或產品行為不清楚時，請向專案經理確認。
               </p>
               <p>
-                <strong>Return stages:</strong> 只有確認不符合需求或驗收失敗時，才退回開發或驗測。
+                <strong>退回階段</strong> 只有確認不符合需求或驗收失敗時，才退回開發或驗測。
               </p>
             </div>
           </section>

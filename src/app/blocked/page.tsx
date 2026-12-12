@@ -1,3 +1,4 @@
+import { label } from "@/lib/ui-text";
 import Link from "next/link";
 import { AlertTriangle, MessageSquareWarning, TimerReset } from "lucide-react";
 import { TaskCard } from "@/components/task-card";
@@ -17,7 +18,7 @@ type WaitingItem = {
 };
 
 function agentName(agents: Agent[], id?: string) {
-  return agents.find((agent) => agent.id === id)?.name ?? id;
+  return agents.find((agent) => agent.id === id)?.name ?? (id && label(id));
 }
 
 function questionTarget(question: TaskQuestion, agents: Agent[]) {
@@ -25,7 +26,7 @@ function questionTarget(question: TaskQuestion, agents: Agent[]) {
     return agentName(agents, question.targetAgentId);
   }
 
-  return question.targetRole ?? "unassigned";
+  return label(question.targetRole ?? "unassigned");
 }
 
 export default async function BlockedPage() {
@@ -45,7 +46,7 @@ export default async function BlockedPage() {
         id: question.id,
         task,
         kind: "question" as const,
-        title: `Question for ${questionTarget(question, agents)}`,
+        title: `向 ${questionTarget(question, agents)} 提問`,
         body: question.question,
         targetRole: question.targetRole,
         targetAgentId: question.targetAgentId
@@ -56,8 +57,8 @@ export default async function BlockedPage() {
         id: report.id,
         task,
         kind: "progress" as const,
-        title: `Waiting for ${report.expectedResponderRole ?? "response"}`,
-        body: `${report.workerStatus}: ${report.summary}`,
+        title: `等待${label(report.expectedResponderRole ?? "")}回覆`,
+        body: `${label(report.workerStatus)} · ${report.summary}`,
         targetRole: report.expectedResponderRole
       }))
   ]);
@@ -75,41 +76,41 @@ export default async function BlockedPage() {
     <>
       <section className="page-heading">
         <div>
-          <h1>Attention Hub</h1>
-          <p>集中檢視阻塞、停滯、開放問題，以及目前等待哪個角色或 Agent 回覆。</p>
+          <h1>待處理事項</h1>
+          <p>查看受阻或停滯的任務、待回覆的問題，以及正在等待誰回覆。</p>
         </div>
         <div className="actions">
           <Link className="button primary" href="/questions">
             <MessageSquareWarning size={16} />
-            Open question inbox
+            查看問題收件匣
           </Link>
         </div>
       </section>
 
       <section className="metrics">
         <div className="metric">
-          <span>Blocked tasks</span>
+          <span>受阻任務</span>
           <strong>{blockedCount}</strong>
         </div>
         <div className="metric">
-          <span>Stalled tasks</span>
+          <span>停滯任務</span>
           <strong>{stalledCount}</strong>
         </div>
         <div className="metric">
-          <span>Open questions</span>
+          <span>待回覆問題</span>
           <strong>{openQuestionCount}</strong>
         </div>
         <div className="metric">
-          <span>Waiting items</span>
+          <span>等待回覆的項目</span>
           <strong>{waitingItems.length}</strong>
         </div>
       </section>
 
       <section className="grid-two">
         <div className="panel">
-          <h2>Tasks Needing Attention</h2>
+          <h2>需要處理的任務</h2>
           <div className="stack">
-            {tasks.length === 0 ? <p className="muted">No blocked, stalled, or waiting tasks.</p> : null}
+            {tasks.length === 0 ? <p className="muted">目前沒有受阻、停滯或等待回覆的任務。</p> : null}
             {tasks.map((task) => (
               <TaskCard key={task.id} task={task} agents={agents} />
             ))}
@@ -118,9 +119,9 @@ export default async function BlockedPage() {
 
         <aside className="stack">
           <section className="panel">
-            <h2>Waiting By Owner</h2>
+            <h2>各負責人的待回覆項目</h2>
             <div className="stack">
-              {Object.keys(roleCounts).length === 0 ? <p className="muted">No active waiting owners.</p> : null}
+              {Object.keys(roleCounts).length === 0 ? <p className="muted">目前沒有待回覆項目。</p> : null}
               {Object.entries(roleCounts).map(([owner, count]) => (
                 <Link className="attention-row" href={`/questions?owner=${encodeURIComponent(owner)}`} key={owner}>
                   <span>{agentName(agents, owner) ?? owner}</span>
@@ -131,18 +132,18 @@ export default async function BlockedPage() {
           </section>
 
           <section className="panel">
-            <h2>Waiting Items</h2>
+            <h2>等待回覆的項目</h2>
             <div className="stack">
-              {waitingItems.length === 0 ? <p className="muted">No open questions or waiting progress reports.</p> : null}
+              {waitingItems.length === 0 ? <p className="muted">目前沒有待回覆的問題或進度報告。</p> : null}
               {waitingItems.map((item) => (
                 <Link className="attention-card" href={`/tasks/${item.task.id}`} key={item.id}>
                   <div className="inline-list">
                     <span className={item.kind === "question" ? "pill status-blocked" : "pill status-stalled"}>
                       {item.kind === "question" ? <MessageSquareWarning size={13} /> : <TimerReset size={13} />}
-                      {item.kind}
+                      {item.kind === "question" ? "問題" : "進度報告"}
                     </span>
-                    {item.targetRole ? <span className="pill">to {item.targetRole}</span> : null}
-                    {item.targetAgentId ? <span className="pill">to {agentName(agents, item.targetAgentId)}</span> : null}
+                    {item.targetRole ? <span className="pill">詢問 {label(item.targetRole)}</span> : null}
+                    {item.targetAgentId ? <span className="pill">詢問 {agentName(agents, item.targetAgentId)}</span> : null}
                   </div>
                   <strong>{item.title}</strong>
                   <p className="muted">{item.task.title}</p>
@@ -154,10 +155,10 @@ export default async function BlockedPage() {
 
           <section className="panel subtle-panel">
             <h2>
-              <AlertTriangle size={16} /> Routing rule
+              <AlertTriangle size={16} /> 處理原則
             </h2>
             <p className="muted">
-              QA 需要釐清實作或測試證據時，優先問 engineer 並留在驗測階段；確認不符合需求時才退回開發。
+              測試人員若需釐清實作細節或測試結果，請先詢問工程師並保留在驗測階段。確認不符合需求後再退回開發。
             </p>
           </section>
         </aside>

@@ -1,3 +1,4 @@
+import { label } from "@/lib/ui-text";
 import { revalidatePath } from "next/cache";
 import Link from "next/link";
 import { dispatchTasks, getAgentWorkloads, listDispatchCandidates } from "@/lib/db";
@@ -22,47 +23,47 @@ export default async function OrchestratorPage() {
     <>
       <section className="page-heading">
         <div>
-          <h1>Orchestrator</h1>
-          <p>Dispatch tasks with an owner role to active agents. Workers still handle acknowledge, claim, heartbeat, and progress.</p>
+          <h1>任務調度</h1>
+          <p>依照負責角色，將尚未指派的任務分配給已啟用的成員。執行端負責確認、認領及定期回報進度。</p>
         </div>
         <form action={dispatchAction}>
           <button className="button primary" type="submit">
-            Run dispatch
+            立即派工
           </button>
         </form>
       </section>
 
-      <section className="metrics" aria-label="Orchestrator metrics">
+      <section className="metrics" aria-label="調度統計">
         <div className="metric">
-          <span>Dispatch candidates</span>
+          <span>待派工任務</span>
           <strong>{candidates.length}</strong>
         </div>
         <div className="metric">
-          <span>Active agents</span>
+          <span>已啟用成員</span>
           <strong>{workloads.filter(({ agent }) => agent.status === "active").length}</strong>
         </div>
         <div className="metric">
-          <span>Total capacity</span>
+          <span>剩餘可接任務數</span>
           <strong>{workloads.reduce((total, item) => total + item.capacity, 0)}</strong>
         </div>
         <div className="metric">
-          <span>Busy agents</span>
+          <span>工作中的成員</span>
           <strong>{workloads.filter((item) => item.activeTaskCount > 0).length}</strong>
         </div>
       </section>
 
       <section className="grid-two">
         <div className="panel">
-          <h2>Pending Dispatch</h2>
+          <h2>待派工任務</h2>
           <div className="stack">
-            {candidates.length === 0 ? <p className="muted">No tasks need dispatch.</p> : null}
+            {candidates.length === 0 ? <p className="muted">目前沒有需要指派的任務。</p> : null}
             {candidates.map((task) => (
               <Link className="task-card" href={`/tasks/${task.id}`} key={task.id}>
                 <h3>{task.title}</h3>
                 <div className="task-card-meta">
                   <StatusPill status={task.status} />
                   <span className="pill">P{task.priority}</span>
-                  {task.currentOwnerRole ? <span className="pill">{task.currentOwnerRole}</span> : null}
+                  {task.currentOwnerRole ? <span className="pill">{label(task.currentOwnerRole)}</span> : null}
                 </div>
               </Link>
             ))}
@@ -70,21 +71,21 @@ export default async function OrchestratorPage() {
         </div>
 
         <div className="panel">
-          <h2>Agent Workload</h2>
+          <h2>成員工作量</h2>
           <div className="stack">
             {workloads.map(({ agent, activeTaskCount, capacityUsedCount, capacity, activeTasks }) => (
               <article className="task-card" key={agent.id}>
                 <h3>{agent.name}</h3>
                 <div className="task-card-meta">
-                  <span className="pill">{agent.status}</span>
+                  <span className="pill">{label(agent.status)}</span>
                   {agent.roles.map((role) => (
                     <span className="pill" key={role}>
-                      {role}
+                      {label(role)}
                     </span>
                   ))}
-                  <span className="pill">{activeTaskCount} tracked</span>
-                  <span className="pill">{capacityUsedCount}/{agent.maxConcurrentTasks} capacity used</span>
-                  <span className="pill">{capacity} capacity</span>
+                  <span className="pill">追蹤中 {activeTaskCount} 項</span>
+                  <span className="pill">已使用 {capacityUsedCount}/{agent.maxConcurrentTasks} 個名額</span>
+                  <span className="pill">{capacity} 個可用名額</span>
                 </div>
                 {activeTasks.length > 0 ? (
                   <div className="inline-list">

@@ -10,9 +10,9 @@ export default async function WorkerPage() {
     <>
       <section className="page-heading">
         <div>
-          <h1>Worker Console</h1>
+          <h1>執行端主控台</h1>
           <p>
-            Simulate Codex, Claude, or OpenClaw Worker API calls before connecting a real agent runtime.
+            正式連接前，可在這裡模擬 Codex、Claude 或 OpenClaw 的執行端 API 呼叫。
           </p>
         </div>
       </section>

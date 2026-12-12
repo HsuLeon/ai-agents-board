@@ -11,6 +11,7 @@ model Agent {
   id                 String             @id @default(cuid())
   name               String
   provider           String
+  model              String?
   status             String             @default("active")
   maxConcurrentTasks Int                @default(1)
   notes              String?
@@ -65,7 +66,35 @@ model AgentCapability {
   @@unique([agentId, capability])
 }
 
+model ChatRoom {
+  id        String        @id @default(cuid())
+  name      String
+  messages  ChatMessage[]
+  tasks     Task[]
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+}
+
+model ChatMessage {
+  id        Int      @id @default(autoincrement())
+  roomId    String
+  room      ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  agentId   String?
+  author    String
+  role      String?
+  source    String?
+  body      String
+  targets   String   @default("[]")
+  replyTo   Int?
+  createdAt DateTime @default(now())
+
+  @@index([roomId, id])
+  @@unique([replyTo, agentId])
+}
+
 model Task {
+  roomId              String?
+  room                ChatRoom?            @relation(fields: [roomId], references: [id], onDelete: SetNull)
   id                  String               @id @default(cuid())
   title               String
   status              String               @default("planning")

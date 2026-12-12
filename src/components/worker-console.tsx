@@ -1,4 +1,6 @@
 "use client";
+import { label, systemText, stage } from "@/lib/ui-text";
+
 
 import { useEffect, useMemo, useState } from "react";
 import type { Agent, AgentRole, AgentWorkStatus, Task } from "@/lib/types";
@@ -92,12 +94,12 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
   const [busy, setBusy] = useState(false);
   const [progressDraft, setProgressDraft] = useState<ProgressDraft>({
     workerStatus: "progress_reported",
-    summary: "Checkpoint finished. Continue from the continuation prompt.",
-    nextAction: "Continue the next implementation step and report again.",
+    summary: "已完成此階段，請依接續工作指示繼續。",
+    nextAction: "執行下一個開發步驟，完成後再次回報。",
     needsResponse: false,
     expectedResponderRole: "",
     handoffReady: true,
-    continuationPrompt: "Read task context, latest progress report, artifacts, and open questions before continuing."
+    continuationPrompt: "請先閱讀任務說明、最新進度、交付項目及待回覆的問題。"
   });
 
   const selectedAgent = agents.find((agent) => agent.id === agentId);
@@ -105,7 +107,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
 
   async function api(path: string, init?: RequestInit) {
     if (!agentId) {
-      throw new Error("Select an agent first.");
+      throw new Error("請先選擇成員。");
     }
 
     const headers = new Headers(init?.headers);
@@ -146,7 +148,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
         setResultJson(formatJson({ refreshedAt: new Date().toISOString() }));
       }
     } catch (error) {
-      setResultJson(error instanceof Error ? error.message : "Refresh failed");
+      setResultJson(error instanceof Error ? systemText(error.message) : "重新整理失敗");
     } finally {
       setBusy(false);
     }
@@ -154,27 +156,27 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
 
   async function postTaskAction(action: "acknowledge" | "claim" | "heartbeat" | "progress" | "release") {
     if (!taskId) {
-      setResultJson("Select a task first.");
+      setResultJson("請先選擇任務。");
       return;
     }
 
     const bodies = {
       acknowledge: {
-        understanding: "I have read the task goal, constraints, acceptance criteria, and upstream handoff notes.",
-        plan: ["Read task context", "Report understanding and risks", "Start the smallest verifiable step"],
+        understanding: "我已閱讀任務目標、限制條件、驗收條件及前一階段的交接備註。",
+        plan: ["閱讀任務說明", "回報對任務的理解與風險", "從最小可驗證步驟開始"],
         confidence: 0.82,
         blockers: []
       },
       claim: undefined,
       heartbeat: {
-        note: "Still working. Please extend the lease."
+        note: "仍在執行，請延長任務租約。"
       },
       progress: {
         ...progressDraft,
         expectedResponderRole: progressDraft.expectedResponderRole || undefined
       },
       release: {
-        reason: "Mock worker released the task so another agent or PM can take over."
+        reason: "模擬執行端已釋出任務，可由其他成員或專案經理接手。"
       }
     } satisfies Record<string, unknown>;
 
@@ -188,7 +190,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
       setResultJson(formatJson(result));
       await refresh({ updateResult: false });
     } catch (error) {
-      setResultJson(error instanceof Error ? error.message : `${action} failed`);
+      setResultJson(error instanceof Error ? systemText(error.message) : `${label(action)}失敗`);
     } finally {
       setBusy(false);
     }
@@ -206,38 +208,38 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
   -d '${JSON.stringify(
     {
       workerStatus: "progress_reported",
-      summary: "Checkpoint finished; PM response is not required.",
-      nextAction: "Continue the next implementation step.",
+      summary: "已完成此階段，無需專案經理回覆。",
+      nextAction: "繼續下一個開發步驟。",
       needsResponse: false,
       handoffReady: true,
-      continuationPrompt: "Read latest context and progress report, then continue."
+      continuationPrompt: "請先閱讀最新任務說明與進度報告，再繼續執行。"
     },
     null,
     2
   )}'`
-    : "Select a task to generate an example.";
+    : "請選擇任務以產生範例。";
 
   return (
     <section className="grid-two">
       <div className="panel stack">
-        <h2>Agent Inbox</h2>
+        <h2>成員收件匣</h2>
         <div className="worker-controls">
           <label className="field">
-            <span>Agent</span>
+            <span>成員</span>
             <select value={agentId} onChange={(event) => setAgentId(event.target.value)}>
               {agents.map((agent) => (
                 <option value={agent.id} key={agent.id}>
-                  {agent.name} ({agent.provider}, {agent.roles.join("/")})
+                  {agent.name} ({label(agent.provider)}, {agent.roles.map(label).join("、")})
                 </option>
               ))}
             </select>
           </label>
           <label className="field">
-            <span>Task</span>
+            <span>任務</span>
             <select value={taskId} onChange={(event) => setTaskId(event.target.value)}>
               {tasks.map((task) => (
                 <option value={task.id} key={task.id}>
-                  {task.title} ({task.status})
+                  {task.title} ({stage(task.status)})
                 </option>
               ))}
             </select>
@@ -245,42 +247,42 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
         </div>
 
         <label className="field">
-          <span>Bearer token override</span>
+          <span>指定 Bearer 權杖</span>
           <input
             value={bearerToken}
             onChange={(event) => setBearerToken(event.target.value)}
-            placeholder="Optional API token"
+            placeholder="API 權杖（選填）"
           />
         </label>
 
         <div className="inline-list">
           {selectedAgent?.roles.map((role) => (
             <span className="pill" key={role}>
-              {role}
+              {label(role)}
             </span>
           ))}
           {selectedTask ? <span className="pill">P{selectedTask.priority}</span> : null}
-          {selectedTask?.currentOwnerRole ? <span className="pill">{selectedTask.currentOwnerRole}</span> : null}
+          {selectedTask?.currentOwnerRole ? <span className="pill">{label(selectedTask.currentOwnerRole)}</span> : null}
         </div>
 
         {inbox ? (
           <div className="agent-inbox-summary">
             <div className="metric">
-              <span>Recommended</span>
-              <strong className="metric-small">{inbox.recommendedNextAction}</strong>
+              <span>建議下一步</span>
+              <strong className="metric-small">{label(inbox.recommendedNextAction)}</strong>
             </div>
             <div className="metric">
-              <span>Capacity</span>
+              <span>已用名額／上限</span>
               <strong>
                 {inbox.capacity.used}/{inbox.capacity.limit}
               </strong>
             </div>
             <div className="metric">
-              <span>Current</span>
+              <span>目前任務</span>
               <strong>{inbox.currentTasks.length}</strong>
             </div>
             <div className="metric">
-              <span>Questions</span>
+              <span>問題</span>
               <strong>{inbox.questions.length}</strong>
             </div>
           </div>
@@ -288,11 +290,11 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
 
         {inbox ? (
           <div className="inbox-recommendation">
-            <strong>{inbox.recommendedNextAction}</strong>
-            <p>{inbox.recommendedReason}</p>
+            <strong>{label(inbox.recommendedNextAction)}</strong>
+            <p>{systemText(inbox.recommendedReason)}</p>
             <div className="inline-list">
-              {inbox.recommendedTaskId ? <span className="pill">task {inbox.recommendedTaskId}</span> : null}
-              {inbox.recommendedQuestionId ? <span className="pill">question {inbox.recommendedQuestionId}</span> : null}
+              {inbox.recommendedTaskId ? <span className="pill">任務 {inbox.recommendedTaskId}</span> : null}
+              {inbox.recommendedQuestionId ? <span className="pill">問題 {inbox.recommendedQuestionId}</span> : null}
             </div>
           </div>
         ) : null}
@@ -300,58 +302,58 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
         {inbox ? (
           <div className="inbox-grid">
             <section className="inset-panel panel">
-              <h2>Current</h2>
+              <h2>目前任務</h2>
               <div className="stack">
-                {inbox.currentTasks.length === 0 ? <p className="muted">No current tasks.</p> : null}
+                {inbox.currentTasks.length === 0 ? <p className="muted">目前沒有執行中的任務。</p> : null}
                 {inbox.currentTasks.map((task) => (
                   <button className="inbox-task-card" key={task.id} type="button" onClick={() => setTaskId(task.id)}>
                     <strong>{task.title}</strong>
                     <span>
-                      {task.status} · P{task.priority}
+                      {stage(task.status)} · P{task.priority}
                     </span>
                   </button>
                 ))}
               </div>
             </section>
             <section className="inset-panel panel">
-              <h2>Available</h2>
+              <h2>可承接任務</h2>
               <div className="stack">
-                {inbox.availableTasks.length === 0 ? <p className="muted">No available tasks.</p> : null}
+                {inbox.availableTasks.length === 0 ? <p className="muted">目前沒有可承接的任務。</p> : null}
                 {inbox.availableTasks.slice(0, 4).map((task) => (
                   <button className="inbox-task-card" key={task.id} type="button" onClick={() => setTaskId(task.id)}>
                     <strong>{task.title}</strong>
                     <span>
-                      {task.status} · P{task.priority}
+                      {stage(task.status)} · P{task.priority}
                     </span>
                   </button>
                 ))}
               </div>
             </section>
             <section className="inset-panel panel">
-              <h2>Targeted Questions</h2>
+              <h2>指派給我的問題</h2>
               <div className="stack">
-                {inbox.questions.length === 0 ? <p className="muted">No targeted questions.</p> : null}
+                {inbox.questions.length === 0 ? <p className="muted">目前沒有指派給我的問題。</p> : null}
                 {inbox.questions.map((question) => (
                   <div className="inbox-question-card" key={question.id}>
                     <strong>{question.question}</strong>
                     <span>
-                      {question.targetAgentId ? `to ${question.targetAgentId}` : question.targetRole ? `to ${question.targetRole}` : "unassigned"}
+                      {question.targetAgentId ? `詢問 ${question.targetAgentId}` : question.targetRole ? `詢問${label(question.targetRole)}` : "未指派"}
                     </span>
                   </div>
                 ))}
               </div>
             </section>
             <section className="inset-panel panel">
-              <h2>Waiting / Queued</h2>
+              <h2>等待或排隊中的任務</h2>
               <div className="stack">
                 {inbox.waitingTasks.length === 0 && inbox.queuedTasks.length === 0 ? (
-                  <p className="muted">No waiting or queued tasks.</p>
+                  <p className="muted">目前沒有等待或排隊中的任務。</p>
                 ) : null}
                 {[...inbox.waitingTasks, ...inbox.queuedTasks].map((task) => (
                   <button className="inbox-task-card" key={task.id} type="button" onClick={() => setTaskId(task.id)}>
                     <strong>{task.title}</strong>
                     <span>
-                      {task.status} · P{task.priority}
+                      {stage(task.status)} · P{task.priority}
                     </span>
                   </button>
                 ))}
@@ -362,27 +364,27 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
 
         <div className="actions">
           <button className="button" type="button" disabled={busy} onClick={() => refresh()}>
-            Refresh
+            重新整理
           </button>
           <button className="button" type="button" disabled={busy} onClick={() => postTaskAction("acknowledge")}>
-            Acknowledge
+            確認收到
           </button>
           <button className="button" type="button" disabled={busy} onClick={() => postTaskAction("claim")}>
-            Claim
+            認領任務
           </button>
           <button className="button" type="button" disabled={busy} onClick={() => postTaskAction("heartbeat")}>
-            Heartbeat
+            回報狀態並續約
           </button>
           <button className="button danger" type="button" disabled={busy} onClick={() => postTaskAction("release")}>
-            Release
+            釋出任務
           </button>
         </div>
 
         <div className="panel inset-panel stack">
-          <h2>Progress Payload</h2>
+          <h2>進度回報內容</h2>
           <div className="worker-controls">
             <label className="field">
-              <span>Worker status</span>
+              <span>執行狀態</span>
               <select
                 value={progressDraft.workerStatus}
                 onChange={(event) =>
@@ -394,13 +396,13 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
               >
                 {progressStatuses.map((status) => (
                   <option value={status} key={status}>
-                    {status}
+                    {label(status)}
                   </option>
                 ))}
               </select>
             </label>
             <label className="field">
-              <span>Expected responder</span>
+              <span>預期回覆角色</span>
               <select
                 value={progressDraft.expectedResponderRole}
                 onChange={(event) =>
@@ -410,31 +412,31 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
                   }))
                 }
               >
-                <option value="">none</option>
-                <option value="pm">pm</option>
-                <option value="engineer">engineer</option>
-                <option value="qa">qa</option>
-                <option value="reviewer">reviewer</option>
-                <option value="observer">observer</option>
+                <option value="">不指定</option>
+                <option value="pm">專案經理</option>
+                <option value="engineer">工程師</option>
+                <option value="qa">測試人員</option>
+                <option value="reviewer">審查人員</option>
+                <option value="observer">觀察員</option>
               </select>
             </label>
           </div>
           <label className="field">
-            <span>Summary</span>
+            <span>進度摘要</span>
             <textarea
               value={progressDraft.summary}
               onChange={(event) => setProgressDraft((draft) => ({ ...draft, summary: event.target.value }))}
             />
           </label>
           <label className="field">
-            <span>Next action</span>
+            <span>下一步</span>
             <textarea
               value={progressDraft.nextAction}
               onChange={(event) => setProgressDraft((draft) => ({ ...draft, nextAction: event.target.value }))}
             />
           </label>
           <label className="field">
-            <span>Continuation prompt</span>
+            <span>接續工作指示</span>
             <textarea
               value={progressDraft.continuationPrompt}
               onChange={(event) =>
@@ -449,7 +451,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
                 checked={progressDraft.needsResponse}
                 onChange={(event) => setProgressDraft((draft) => ({ ...draft, needsResponse: event.target.checked }))}
               />
-              needsResponse
+              需要回覆
             </label>
             <label>
               <input
@@ -457,39 +459,39 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
                 checked={progressDraft.handoffReady}
                 onChange={(event) => setProgressDraft((draft) => ({ ...draft, handoffReady: event.target.checked }))}
               />
-              handoffReady
+              可交接
             </label>
           </div>
           <button className="button primary" type="button" disabled={busy} onClick={() => postTaskAction("progress")}>
-            Send progress
+            送出進度
           </button>
         </div>
       </div>
 
       <div className="stack">
         <div className="panel">
-          <h2>API Contract</h2>
+          <h2>API 規格</h2>
           <p className="muted">
-            Real workers should use <code>Authorization: Bearer token</code>. The local console can still fall back to
-            <code>X-Agent-Id</code> for fast MVP testing.
+            正式執行端請使用 <code>Authorization: Bearer token</code>。本機主控台也可以使用
+            <code>X-Agent-Id</code> 進行測試。
           </p>
           <pre>{curlExample}</pre>
         </div>
         <div className="panel">
-          <h2>Latest Result</h2>
-          <pre>{resultJson || "No request yet."}</pre>
+          <h2>最新回應</h2>
+          <pre>{resultJson || "尚未送出請求。"}</pre>
         </div>
         <div className="panel">
-          <h2>Available Tasks</h2>
-          <pre>{availableJson || "No data yet."}</pre>
+          <h2>可承接任務</h2>
+          <pre>{availableJson || "尚無資料。"}</pre>
         </div>
         <div className="panel">
-          <h2>Current Tasks</h2>
-          <pre>{currentJson || "No data yet."}</pre>
+          <h2>目前任務</h2>
+          <pre>{currentJson || "尚無資料。"}</pre>
         </div>
         <div className="panel">
-          <h2>Targeted Questions</h2>
-          <pre>{questionsJson || "No data yet."}</pre>
+          <h2>指派給我的問題</h2>
+          <pre>{questionsJson || "尚無資料。"}</pre>
         </div>
       </div>
     </section>

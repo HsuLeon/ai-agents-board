@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { Plus } from "lucide-react";
 import { TaskCard } from "@/components/task-card";
 import { listAgents, listTasks } from "@/lib/db";
 import { taskStatusLabels, taskStatusOrder } from "@/lib/workflow";
@@ -11,12 +13,13 @@ export default async function BoardPage() {
     <>
       <section className="page-heading">
         <div>
-          <h1>Workflow Board</h1>
-          <p>依照規劃、討論、開發、驗測、驗收與完工階段追蹤每個細節工項。</p>
+          <h1>任務看板</h1>
+          <p>依階段追蹤任務，從需求規劃到驗收完成。</p>
         </div>
+        <Link className="button primary" href="/tasks/new"><Plus size={16}/>新增任務</Link>
       </section>
 
-      <section className="board" aria-label="Task workflow board">
+      <section className="board" aria-label="任務看板">
         {taskStatusOrder.map((status) => {
           const laneTasks = tasks.filter((task) => task.status === status);
           return (

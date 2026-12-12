@@ -1,4 +1,6 @@
 "use client";
+import { label, systemText } from "@/lib/ui-text";
+
 
 import { useMemo, useState } from "react";
 import { PlugZap } from "lucide-react";
@@ -44,7 +46,7 @@ async function readJson(response: Response) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = typeof body?.error === "string" ? body.error : JSON.stringify(body, null, 2);
-    throw new Error(message || `Request failed with ${response.status}`);
+    throw new Error(message || `請求失敗，狀態碼 ${response.status}`);
   }
   return body as { inbox: AgentInbox };
 }
@@ -58,7 +60,7 @@ export function AgentConnectionTest({ agentId, initialToken = "" }: AgentConnect
 
   async function testConnection() {
     if (!canTest) {
-      setTestState({ status: "error", message: "Paste an agent token before testing the connection." });
+      setTestState({ status: "error", message: "請先貼上成員權杖，再測試連線。" });
       return;
     }
 
@@ -74,7 +76,7 @@ export function AgentConnectionTest({ agentId, initialToken = "" }: AgentConnect
       if (result.inbox.agent.id !== agentId) {
         setTestState({
           status: "error",
-          message: `Token authenticated as ${result.inbox.agent.id}, but this page is for ${agentId}.`
+          message: `權杖所屬的成員為 ${result.inbox.agent.id}，目前編輯的成員為 ${agentId}.`
         });
         return;
       }
@@ -83,7 +85,7 @@ export function AgentConnectionTest({ agentId, initialToken = "" }: AgentConnect
     } catch (error) {
       setTestState({
         status: "error",
-        message: error instanceof Error ? error.message : "Connection test failed."
+        message: error instanceof Error ? error.message : "連線測試失敗。"
       });
     } finally {
       setBusy(false);
@@ -93,58 +95,57 @@ export function AgentConnectionTest({ agentId, initialToken = "" }: AgentConnect
   return (
     <section className="panel stack">
       <h2>
-        <PlugZap size={16} /> Connection Test
+        <PlugZap size={16} /> 連線測試
       </h2>
       <p className="muted">
-        Test the real bearer token flow against <code>/api/agents/me/inbox</code>. This confirms the agent can
-        authenticate and read its work queue.
+        使用 Bearer 權杖呼叫 <code>/api/agents/me/inbox</code>，確認成員能通過驗證並讀取工作佇列。
       </p>
       <label className="field" htmlFor="connection-test-token">
-        <span>Agent token</span>
+        <span>成員權杖</span>
         <input
           id="connection-test-token"
           value={token}
           onChange={(event) => setToken(event.target.value)}
-          placeholder="Paste the one-time token after reset"
+          placeholder="請貼上重設後顯示的權杖"
         />
       </label>
       <div className="actions">
         <button className="button primary" type="button" disabled={busy} onClick={testConnection}>
-          {busy ? "Testing..." : "Test connection"}
+          {busy ? "測試中…" : "測試連線"}
         </button>
       </div>
 
       {testState.status === "success" ? (
         <div className="connection-result connection-result-ok">
-          <strong>Connected as {testState.inbox.agent.name}</strong>
+          <strong>已連線至 {testState.inbox.agent.name}</strong>
           <div className="connection-grid">
             <div>
-              <span className="muted">Capacity</span>
+              <span className="muted">已用名額／上限</span>
               <strong>
                 {testState.inbox.capacity.used}/{testState.inbox.capacity.limit}
               </strong>
             </div>
             <div>
-              <span className="muted">Recommended</span>
-              <strong>{testState.inbox.recommendedNextAction}</strong>
+              <span className="muted">建議下一步</span>
+              <strong>{label(testState.inbox.recommendedNextAction)}</strong>
             </div>
             <div>
-              <span className="muted">Current</span>
+              <span className="muted">目前任務</span>
               <strong>{testState.inbox.currentTasks.length}</strong>
             </div>
             <div>
-              <span className="muted">Questions</span>
+              <span className="muted">待回覆問題</span>
               <strong>{testState.inbox.questions.length}</strong>
             </div>
           </div>
-          <p>{testState.inbox.recommendedReason}</p>
+          <p>{systemText(testState.inbox.recommendedReason)}</p>
         </div>
       ) : null}
 
       {testState.status === "error" ? (
         <div className="connection-result connection-result-error">
-          <strong>Connection failed</strong>
-          <p>{testState.message}</p>
+          <strong>連線失敗</strong>
+          <p>{systemText(testState.message)}</p>
         </div>
       ) : null}
     </section>
