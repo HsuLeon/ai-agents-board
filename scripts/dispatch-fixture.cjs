@@ -5,6 +5,33 @@ global.fetch = async (url, init) => {
   if (String(url)==="http://127.0.0.1:11434/api/tags") return Response.json({models:[{name:"test-model"}]});
   if (String(url)!=="http://127.0.0.1:11434/api/chat") return originalFetch(url,init);
   const prompt = JSON.parse(init.body).messages[0].content;
+  if(prompt.startsWith("會前準備 · ")) {
+    const {format}=JSON.parse(init.body);
+    if(prompt.includes("delayed-reader"))await new Promise(resolve=>setTimeout(resolve,350));
+    if(prompt.includes("reader-failure")&&prompt.includes("你是 ENGINEER"))return Response.json({message:{content:"{}"}});
+    const report=prompt.startsWith("會前準備 · 就緒報告");
+    const data=report?{summary:"理解來源",findings:"已檢查程式與文件",questions:"目前無",ready:true}:
+      Object.fromEntries(format.required.map(k=>[k,"完成分段 "+k]));
+    return Response.json({message:{content:JSON.stringify(data)}});
+  }
+  if(prompt.startsWith("僅提出修改建議"))return Response.json({message:{content:JSON.stringify({edits:[{find:"oldValue",replace:"newValue"}]})}});
+  if(prompt.startsWith("團隊討論 · ")) {
+    const [header,actor]=prompt.split("\n");
+    const round=Number(header.match(/第 (\d+)/)[1]);
+    const answer=content=>Response.json({message:{content:typeof content==="string"?content:JSON.stringify(content)}});
+    if(prompt.includes("slow-run")) await new Promise(r=>setTimeout(r,700));
+    if(header.includes("釐清需求")) return answer({brief:"需求摘要",question:prompt.includes("need-info")&&!prompt.includes("補充說明")?"請補充規模":""});
+    if(header.includes("獨立提案")) return answer(prompt.includes("initial-answer")?"LEAK":"initial-answer "+actor);
+    if(header.includes("交叉評論")) return answer(prompt.split("initial-answer").length===5?"review-result":"MISSING");
+    if(header.includes("回應與修正")) return answer(prompt.includes("review-result")||prompt.includes("異議原因")?"revised":"MISSING");
+    if(header.includes("整理方案")) return answer(["做法一","做法二"].map(title=>({title,method:"詳細做法",pros:"效能",risks:"成本",acceptance:"量測"})));
+    if(header.includes("獨立表決")) {
+      if(prompt.includes("invalid-ballot")) return answer([{option:1,vote:"yes",reason:"少一票"}]);
+      const disagree=actor.includes("REVIEWER")&&(round===3 || prompt.includes("no-consensus"));
+      return answer([1,2].map(option=>({option,vote:disagree&&option===2?"conditional":"yes",reason:disagree?"異議原因":"充分"})));
+    }
+    return answer("請確認主方案及備案");
+  }
   const stage = prompt.split("現在只完成這一步").pop();
   if (prompt.includes("tools-check")) {
     let content="PASS test";

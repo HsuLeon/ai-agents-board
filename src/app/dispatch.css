@@ -1,14 +1,26 @@
 .studio .topic .start-flow {margin-left:auto;border-radius:8px;border:1px solid #c9d9ff;color:#2858c9;background:#f3f7ff;white-space:nowrap;padding:7px 12px;font-weight:600;font-size:13px}
 .studio .topic .start-flow:hover {background:#e6edff}
 .studio header .start-flow + .tool {margin-left:0}
-.studio .flow-panel {padding:12px clamp(16px,3vw,48px);background:#f7faff;border-bottom:1px solid #dce6f8;overflow-wrap:anywhere}
+.studio .topic .flow-entry {min-width:0;max-width:46%;gap:6px}
+.flow-entry small {min-width:0;overflow:hidden;text-overflow:ellipsis;color:inherit;font-weight:500}
+.studio .flow-panel {padding:12px 14px;background:#f7faff;border-bottom:1px solid #dce6f8;overflow-wrap:anywhere}
+.dispatch-summary {display:flex;align-items:center;gap:8px;justify-content:space-between}
+.studio .dispatch-summary button {min-width:0;padding:6px;border-radius:6px;text-align:left}
+.dispatch-summary button span {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 7px}
+.dispatch-summary button:hover {background:#e7eefb}
+.dispatch-summary button[aria-expanded=true]>svg {transform:rotate(180deg)}
+.dispatch-summary a {flex-shrink:0;font-size:12px;color:#3958a0;text-decoration:underline;text-underline-offset:3px}
+.dispatch-details {margin-top:6px;padding:8px 6px 4px;border-top:1px solid #dce6f8}
+.dispatch-details .flow-actions {margin-top:10px}
+.dispatch-resume {margin:5px 6px 2px}
+.studio .flow-panel .dispatch-error {color:#b1263e}
 .flow-actions {display:flex;flex-wrap:wrap;align-items:center;gap:9px;font-size:13px}
 .flow-actions a {color:#3958a0;text-decoration:underline;text-underline-offset:3px}
 .flow-actions b {margin-right:auto}
 .flow-actions button {padding:4px 8px;border-radius:6px;color:#2456c4;background:#e4edff;font-weight:600}
 .flow-actions .stop-flow {background:white;border:1px solid #f3ced3;color:#b1263e}
 .flow-actions .stop-flow:hover {background:#ffeaec}
-.flow-panel ol {display:flex;flex-wrap:wrap;gap:6px 15px;list-style:none;margin:9px 0 0;padding:0;font-size:12px;color:#72829a}
+.flow-panel ol {display:flex;flex-wrap:wrap;gap:6px 12px;list-style:none;margin:0 0 6px;padding:0;font-size:12px;color:#72829a}
 .flow-panel li {display:flex;align-items:center;gap:5px}
 .flow-panel li.now,.studio .person .working {color:#2459d9;font-weight:600}
 .flow-panel .passed {color:#087660}
@@ -19,6 +31,8 @@
 @media(max-width:560px) {
   .studio .topic .start-flow {padding:5px 8px;font-size:12px}
   .studio .topic {gap:5px;padding:0 8px}
+  .studio .topic .flow-entry {display:grid;gap:0;text-align:left}
+  .flow-entry small {font-size:11px}
   .flow-panel ol {gap:4px 9px}
 }
 .studio dialog:has(.board-tools){width:min(550px,94vw);max-height:92dvh;overflow:auto}

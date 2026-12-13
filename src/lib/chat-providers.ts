@@ -108,7 +108,7 @@ export async function checkHealth(): Promise<Health> {
   return {codex, claude, models};
 }
 
-export async function complete(agent: Member, prompt: string, signal: AbortSignal) {
+export async function complete(agent: Member, prompt: string, signal: AbortSignal, format?:object) {
   const {provider, model} = agent;
   if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new Error("模型名稱格式不正確。");
   if (provider === "ollama") {
@@ -117,7 +117,7 @@ export async function complete(agent: Member, prompt: string, signal: AbortSigna
     }
     const response = await fetch(ollama + "chat", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({model, stream: false, messages: [{role: "user", content: prompt}]}),
+      body: JSON.stringify({model, format, stream: false, messages: [{role: "user", content: prompt}]}),
       signal: AbortSignal.any([signal, AbortSignal.timeout(240000)])
     });
     if (!response.ok) throw new Error("Ollama 無法產生回覆，請檢查模型和可用記憶體。");

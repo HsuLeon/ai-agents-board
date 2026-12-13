@@ -27,16 +27,26 @@
 .rail .new {background:#436ff6;min-height:43px}
 .rail .new:hover,.studio .primary:where(:not(.workspace-body *)):hover,.studio .send:enabled:hover {background:#2c57d7}
 .rail nav {padding:15px 0;display:grid;gap:2px;border-bottom:1px solid #ffffff18}
-.rail nav a,.rail .nav-group>button,.rail .room-list button,.rail .connect {display:flex;align-items:center;justify-content:flex-start;gap:12px;padding:9px 12px;border-radius:8px;min-height:39px}
+.rail nav a,.rail .nav-group>button,.rail .room-row>button,.rail .connect {display:flex;align-items:center;justify-content:flex-start;gap:12px;padding:9px 12px;border-radius:8px;min-height:39px}
 .rail nav svg {width:18px;height:18px}
-.rail nav a:hover,.rail .nav-group>button:hover,.rail .tool:hover,.rail .room-list button:hover,.rail .connect:hover {background:#ffffff0c;color:white}
+.rail nav a:hover,.rail .nav-group>button:hover,.rail .tool:hover,.rail .room-row>button:hover,.rail .connect:hover {background:#ffffff0c;color:white}
 .rail .rail-title {display:flex;align-items:center;justify-content:space-between;color:#94a1bb;font-weight:600;font-size:12px;padding:16px 4px 8px 13px;letter-spacing:1px}
 .rail .tool {color:#9aa7bf}
 .rail .room-list {padding-bottom:12px}
-.rail .room-list button {width:100%;margin-bottom:4px}
-.rail .room-list button.current {background:#293858;color:#c5d6ff;font-weight:600}
-.rail .current svg {color:#83a6ff}
-.room-list span,.topic h1,.person b,.studio .person small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rail .room-row {display:grid;grid-template-columns:minmax(0,1fr) 36px;align-items:center;margin-bottom:4px;border-radius:8px}
+.rail .room-row.current {background:#293858;color:#c5d6ff;font-weight:600}
+.rail .room-row>button:first-child {min-width:0;padding-right:2px;gap:8px}
+.rail .room-row.current>button:first-child svg {color:#83a6ff}
+.rail .room-row>button.room-more {justify-content:center;padding:0;min-height:34px;width:34px;color:#acbad4}
+.rail .room-row>button.room-more:is(:hover,[aria-expanded=true]) {background:#ffffff1c;color:white}
+.rail .room-menu {position:fixed;z-index:12;width:min(184px,95vw);max-height:calc(100dvh - 12px);overflow:auto;padding:5px;border:1px solid #dfe5f1;border-radius:12px;background:white;box-shadow:0 6px 26px #07122840;color:#213251;font-weight:400}
+.rail .room-menu button {width:100%;display:flex;justify-content:flex-start;gap:10px;padding:9px 12px;min-height:40px;border-radius:7px;text-align:left}
+.rail .room-menu svg {width:17px;height:17px}
+.rail .room-menu button:is(:hover,:focus-visible) {background:#eef3ff;color:#2455cf;outline-offset:-2px}
+.rail .room-menu .room-delete {color:#bc263b;margin-top:6px;position:relative}
+.rail .room-menu .room-delete:before {content:"";position:absolute;top:-4px;inset-inline:8px;border-top:1px solid var(--stroke)}
+.rail .room-menu .room-delete:is(:hover,:focus-visible) {color:#ae1730;background:#fff0f2}
+.room-row>button span,.topic h1,.person b,.studio .person small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rail .connect {border-top:1px solid #ffffff18;border-radius:0;margin-top:4px;padding:16px 10px}
 .connect span {margin-left:auto;display:flex;align-items:center;gap:7px;color:#b7c5dc;font-size:12px}
 .discussion {display:flex;flex-direction:column;min-height:0;min-width:0}

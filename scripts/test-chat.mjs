@@ -66,7 +66,7 @@ try {
   assert.equal(state.tasks[0].currentOwnerAgentId,targets[1].id);
   assert.equal((await call({action:"load",roomId:other})).messages.length,0);
   assert.equal((await call({action:"load",roomId:other})).tasks.length,0);
-  const routes=["/", "/archives","/dashboard","/board","/tasks/"+task.id,"/tasks/"+task.id+"/edit",
+  const routes=["/", "/collaboration", "/archives","/dashboard","/board","/tasks/"+task.id,"/tasks/"+task.id+"/edit",
     "/tasks/new","/agents","/agents/new","/agents/"+targets[0].id+"/edit","/blocked","/questions",
     "/reports","/reports?type=qa","/reports?type=acceptance","/events","/orchestrator","/worker","/watchdog","/api-docs"];
   for (const route of routes) {
@@ -83,14 +83,27 @@ try {
   const find = (rooms,id)=>rooms.find(room=>room.id===id);
   const manage = (action,room,expected=200,confirmId=room.id) =>
     call({action,roomId:room.id,updatedAt:room.updatedAt,confirmId},expected);
-  const main = find(state.rooms,roomId);
+  const original = find(state.rooms,roomId);
+  const rename = (room,name,expected=200)=>call({action:"renameRoom",roomId:room.id,updatedAt:room.updatedAt,name},expected);
+  await rename(original,"  ",400);
+  await rename(original,"已封存 · 禁止直接封存",400);
+  await rename(original,"  新討論名稱  ");
+  await rename(original,"舊版不可覆寫",409);
+  await manage("archiveRoom",original,409);
+  const renamed = await call({action:"load",roomId:other});
+  assert.equal(renamed.roomId,other);
+  assert.equal(find(renamed.rooms,other).name,"其他討論");
+  const main = find(renamed.rooms,roomId);
+  assert.equal(main.name,"新討論名稱");
   await manage("deleteArchive",main,409);
-  await manage("archiveRoom",main);
+  const receipt = await manage("archiveRoom",main);
   const first = await call({action:"load"});
   assert.equal(first.roomId,other);
   assert.equal(first.rooms.length,1);
   const archived = find(first.archives,roomId);
-  assert.equal(archived.name,"測試討論");
+  assert.equal(archived.name,"新討論名稱");
+  assert.equal(receipt.updatedAt,archived.updatedAt);
+  await rename(archived,"不可直接還原",409);
   assert.equal(archived._count.messages,state.messages.length);
   assert.equal(archived._count.tasks,1);
   assert.deepEqual((await call({action:"load",roomId})).messages,state.messages);

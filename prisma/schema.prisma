@@ -66,7 +66,26 @@ model AgentCapability {
   @@unique([agentId, capability])
 }
 
+model TeamDiscussion {
+  roomId   String @id
+  room     ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  revision Int
+  content  String
+}
+
+model ProjectWorkspace {
+  roomId     String   @id
+  room       ChatRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  version    String
+  meta       String
+  texts      String
+  restricted Int      @default(0)
+  changes    String   @default("[]")
+}
+
 model ChatRoom {
+  workspace  ProjectWorkspace?
+  discussion TeamDiscussion?
   id        String        @id @default(cuid())
   name      String
   messages  ChatMessage[]

@@ -4,6 +4,8 @@ import "./globals.css";
 import "./studio.css";
 import "./archives.css";
 import "./dispatch.css";
+import "./meeting.css";
+import "./space.css";
 import "./workspace.css";
 
 export const metadata: Metadata = {

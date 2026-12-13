@@ -19,6 +19,8 @@ export type RoomSummary = {
   _count: {messages: number; tasks: number};
 };
 export type Discussion = {
+  meeting?: import("./meeting").Meeting | null;
+  workspace?: import("./space-store").SpaceInfo;
   flow?: import("./dispatch").Flow | null;
   download?: string;
   rooms: RoomSummary[];

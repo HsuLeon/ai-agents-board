@@ -54,7 +54,7 @@ export function ToolSettings({caps,roles}:{caps:string[];roles:string[]}) {
       </label>)}
     </fieldset>}
     <small>{mode==="role" ? (defaults.map(k=>toolNames[k]).join("、")||"無工具")+"。" : ""}
-      {mode==="off"?"仍可參與文字討論與規劃。":"僅在自動派工選用建置流程時生效，限本次專案。一般對話不會執行工具。"}</small>
+      {mode==="off"?"仍可參與文字討論與規劃。":"讀取適用於授權的工作區與會前準備。修改必須另外確認，建置僅在自動派工生效。"}</small>
   </div>;
 }
 

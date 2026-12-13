@@ -22,6 +22,8 @@ export async function testDispatch(call,base) {
     }
     throw Error("Did not reach "+phase);
   }
+  await (await import("./test-meeting.mjs")).testMeeting(call,roster);
+  await (await import("./test-space.mjs")).testSpace(call,roster);
   const stop = start("stop-check");
   const first = await call(stop);
   assert.equal((await call(stop)).roomId,first.roomId);
@@ -33,6 +35,19 @@ export async function testDispatch(call,base) {
   assert.equal(stopped.messages.length,1);
   assert.equal(stopped.tasks[0].currentOwnerAgentId,null);
   await call(control(stopped.flow,"retry"),409);
+  const stoppedPlan = await call(control(stopped.flow,"previewResume"));
+  assert.equal(stoppedPlan.next,"由 PM 執行規劃");
+  assert.equal((await load(first.roomId)).flow.phase,"cancelled");
+  const resume = control(stopped.flow,"resume");
+  const resumed = await call(resume);
+  assert.equal(resumed.taskId,stopped.flow.taskId);
+  assert.equal(resumed.roomId,first.roomId);
+  assert.equal(resumed.index,0);
+  await call(resume,409);
+  const resumedToVerify = await until(first.roomId,"verify");
+  assert.deepEqual(resumedToVerify.messages.map(m=>m.author),["我","PM","ENGINEER","REVIEWER","ENGINEER","REVIEWER"]);
+  assert.equal(resumedToVerify.flow.changes,1);
+  assert.equal(resumedToVerify.tasks.length,1);
   const {roomId} = await call(start("fail-check"));
   const failed = await until(roomId,"failed");
   const retry = control(failed.flow,"retry");
@@ -42,12 +57,29 @@ export async function testDispatch(call,base) {
   assert.equal(paused.flow.changes,1);
   await call({action:"archiveRoom",roomId,updatedAt:paused.rooms.find(r=>r.id===roomId).updatedAt},409);
   assert.deepEqual(paused.messages.map(m=>m.author),["我","PM","ENGINEER","REVIEWER","ENGINEER","REVIEWER"]);
-  await call(control(paused.flow,"verify","tested locally"));
+  await call(control(paused.flow,"cancel"));
+  const verifyStop = await load(roomId);
+  const room = verifyStop.rooms.find(r=>r.id===roomId);
+  await call({action:"archiveRoom",roomId,updatedAt:room.updatedAt});
+  const archive = (await load(roomId)).archives.find(r=>r.id===roomId);
+  await call(control(verifyStop.flow,"resume"),409);
+  await call({action:"restoreRoom",roomId,updatedAt:archive.updatedAt});
+  assert.match((await call(control(verifyStop.flow,"previewResume"))).next,/提供本機驗證/);
+  assert.equal((await call(control(verifyStop.flow,"resume"))).phase,"verify");
+  const verifyRestored = await load(roomId);
+  assert.deepEqual(verifyRestored.messages,paused.messages);
+  await call(control(verifyRestored.flow,"verify","tested locally"));
   const hold = await until(roomId,"ready");
   assert.equal(hold.flow.unverified,true);
   assert.equal(hold.tasks[0].status,"qa");
   await call(control(hold.flow,"accept"),409);
-  await call(control(hold.flow,"verify","reverified"));
+  await call(control(hold.flow,"cancel"));
+  const readyStop = await load(roomId);
+  assert.match((await call(control(readyStop.flow,"previewResume"))).next,/交由 QA 驗測/);
+  assert.equal((await call(control(readyStop.flow,"resume"))).phase,"ready");
+  const readyRestored = await load(roomId);
+  assert.deepEqual(readyRestored.messages,hold.messages);
+  await call(control(readyRestored.flow,"verify","reverified"));
   const ready = await until(roomId,"ready");
   assert.deepEqual(ready.messages.slice(-3).map(m=>m.author),["我","QA","PM"]);
   assert.equal(ready.tasks[0].status,"acceptance");
@@ -79,7 +111,15 @@ export async function testDispatch(call,base) {
   const files=await download(built);
   assert.deepEqual(Object.keys(files).sort(),["README.md","main.js","main.ts","tests.json"]);
   assert.match(new TextDecoder().decode(files["main.ts"]),/input\+1/);
-  await call(control(built.flow,"accept"));
+  await call(control(built.flow,"cancel"));
+  const builtStop = await load(job.roomId);
+  assert.equal((await call(control(builtStop.flow,"previewResume"))).next,"等待你確認驗收");
+  assert.equal((await call(control(builtStop.flow,"resume"))).phase,"ready");
+  const builtRestored = await load(job.roomId);
+  assert.deepEqual(builtRestored.messages,built.messages);
+  assert.equal(builtRestored.download,built.download);
+  assert.deepEqual(await download(builtRestored),files);
+  await call(control(builtRestored.flow,"accept"));
   console.log("Permissions, real TS compiler, repair, isolated QA, independent reviewer build and ZIP passed.");
   if(process.argv.includes("--msvc")) {
     const c=await call(project("win32","engineer"));

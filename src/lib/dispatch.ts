@@ -12,7 +12,7 @@ export type FlowRole = typeof steps[number]["role"];
 export type Assignee = {id:string; name:string; source:string};
 export type Roster = Record<FlowRole,Assignee>;
 export const recipes = { win32:"Windows 視窗 · C++ / MSVC x64", typescript:"TypeScript · JSON 函式" };
-export const toolNames = {read:"讀取原始碼",write:"寫入原始碼",build:"建置",test:"執行測試",pack:"打包 ZIP"};
+export const toolNames = {read:"讀取工作區與原始碼",write:"寫入原始碼",build:"建置",test:"執行測試",pack:"打包 ZIP"};
 export type Tool = keyof typeof toolNames;
 export type Recipe = keyof typeof recipes;
 export type Project = {recipe:Recipe; builder:"engineer"|"reviewer"};
@@ -29,7 +29,7 @@ export function toolsFor(roles:string[], caps:string[]):Tool[] {
   const mode=toolMode(caps);
   if (mode==="off") return [];
   if (mode==="custom") return (Object.keys(toolNames) as Tool[]).filter(k=>caps.includes("board:"+k));
-  const tools = new Set<Tool>();
+  const tools = new Set<Tool>(["read"]);
   if (roles.includes("engineer")) tools.add("write");
   if (roles.includes("reviewer") || roles.includes("engineer")) {
     tools.add("read"); tools.add("build"); tools.add("pack");
@@ -46,7 +46,13 @@ export function missingTools(m:Member,project:Project,role:FlowRole) {
   const allowed=toolsFor(m.roles,m.capabilities);
   return requiredTools(project,role).filter(k=>!allowed.includes(k)).map(k=>toolNames[k]);
 }
+export type ResumePhase = "running" | "verify" | "ready";
+export type FlowResumePlan = { revision:number; next:string };
+
 export type Flow = {
+  resumePhase?:ResumePhase;
+  meetingId?:string;
+  repairs?:number;
   project?:Project;
   output?:Output;
   operation?:"build"|"test"|"pack";

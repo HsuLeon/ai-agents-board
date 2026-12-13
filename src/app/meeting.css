@@ -1,0 +1,55 @@
+.studio .chat-capability {font-size:11px;color:#667b9c;margin:3px 0 7px}
+.decision-record {margin:16px auto;max-width:920px;color:#365994}
+.decision-record>summary {cursor:pointer;font-size:13px}
+.decision-record .decisions {color:#172540}
+.composer .mode-select {
+  border:1px solid #d9e4ff;background:#f0f5ff;color:#285ac6;
+  font-family:inherit;font-size:13px;font-weight:600;
+  border-radius:9px;padding:7px 10px;cursor:pointer;max-width:50%
+}
+.studio .meeting-bar {max-height:28dvh;overflow:auto;flex-shrink:0}
+.meeting-bar .flow-actions>span {color:#526b94;font-variant-numeric:tabular-nums;font-size:12px}
+.meeting-bar .team-meter {display:flex;gap:4px 14px;flex-wrap:wrap;color:#647696;font-size:12px;margin-top:7px}
+.team-meter .current {color:#245bc4;font-weight:600}
+.studio .meeting-event {
+  font-size:13px;line-height:1.7;max-width:920px;margin:16px auto;color:#425b7d;white-space:pre-wrap;
+  border-left:3px solid #9cb8ee;background:#f5f8fd;padding:9px 14px;overflow-wrap:anywhere
+}
+.studio .meeting-event b {color:#2754a2}
+.studio dialog .topic-review {border-left:3px solid #aac2ff;padding-left:12px;max-height:17dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.studio dialog .team-picker {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.studio dialog .team-picker label {display:flex;align-items:center;flex-wrap:wrap;border:1px solid var(--stroke);border-radius:9px;padding:8px;margin:0;overflow-wrap:anywhere}
+.studio dialog .team-picker small {width:100%;margin-left:18px}
+.studio .decisions {
+  max-width:920px;margin:16px auto 8px;background:white;border:1px solid #dce5f7;
+  border-radius:16px;overflow:hidden;overflow-wrap:anywhere;box-shadow:0 6px 16px #18294c08
+}
+.decisions>header,.decisions>article,.decisions form {padding:17px 21px}
+.decisions>header {background:#f3f7ff}
+.decisions>header span {color:#365fc4;font-weight:600;font-size:12px}
+.studio .decisions h2 {font-size:18px;margin:3px 0}
+.studio .decisions p,.decisions dl {margin:6px 0;color:#4e617d;white-space:pre-wrap}
+.decisions>article {border-bottom:1px solid var(--stroke)}
+.decisions .plan-title,.decisions footer {display:flex;gap:9px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.decisions .plan-title strong {font-size:16px}
+.plan-title span {font-size:12px;font-weight:600;border-radius:6px;padding:3px 7px}
+.plan-title .consensus {color:#067462;background:#e3f8f1}
+.plan-title .dissent {color:#95500b;background:#fff1dc}
+.decisions dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 14px;font-size:13px}
+.decisions dt {font-weight:600;color:#233961}
+.decisions dd {margin:0}
+.decisions details {margin-top:12px;background:#f8fafe;border-radius:8px;padding:8px 12px;font-size:13px}
+.decisions summary {cursor:pointer;color:#305cb9}
+.decisions form,.decisions label {display:grid;gap:12px;min-width:0}
+.decisions label {gap:5px;font-size:13px;font-weight:600}
+.decisions .plan-choice {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.decisions :is(select,textarea,input:not([type=checkbox])) {font:inherit;font-weight:400;color:inherit;width:100%;min-width:0;border:1px solid #ced9eb;padding:9px;border-radius:8px;background:white;resize:vertical}
+.decisions .override {display:flex;align-items:center;color:#8d4618}
+.decisions footer {justify-content:flex-end}
+@media(max-width:560px) {
+  .decisions .plan-choice,.studio dialog .team-picker {grid-template-columns:1fr}
+  .decisions>header,.decisions>article,.decisions form {padding:13px}
+  .meeting-bar .team-meter {display:none}
+  .studio .meeting-bar {padding:9px 12px}
+  .meeting-bar .flow-actions {gap:5px}
+}

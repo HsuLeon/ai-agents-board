@@ -3,10 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, useWorkspace } from "@/components/workspace";
-import { RoomConfirmation } from "@/components/archive-manager";
 import { RichText } from "@/components/rich-text";
 import {
-  Archive, ArrowRight, ArrowUp, Check, ChevronRight, CircleCheck, CircleDashed, ClipboardList,
+  FolderOpen, Archive, ArrowRight, ArrowUp, Check, ChevronRight, CircleCheck, CircleDashed, ClipboardList,
   CodeXml, Copy, FileText, Hash, ListChecks, LoaderCircle, Menu,
   RotateCw, PanelRight, Paperclip, Pencil, Plus, ShieldCheck, Square,
   UserRoundPlus, Users, X
@@ -16,8 +15,12 @@ import { roleLabels as roles, stage } from "@/lib/ui-text";
 import { BotFace, Trio } from "@/components/chat-bots";
 import { MentionInput } from "@/components/mention-input";
 import { attachText, routeDraft } from "@/lib/mentions";
+import { SpaceDialog } from "@/components/space-dialog";
+import { canRead } from "@/lib/space";
+import { Decisions, MeetingBar, memberProgress, StartMeeting } from "@/components/meeting-panel";
+import { activeMeeting, defaults, modes, preferences, decisionGoal, type Decision } from "@/lib/meeting";
 import { StartFlow, FlowPanel } from "@/components/flow-panel";
-import { flowLabel, workingRole, stageLabel, steps } from "@/lib/dispatch";
+import { flowLabel, workingRole, stageLabel, steps, type FlowResumePlan } from "@/lib/dispatch";
 
 const prompts = [
   [FileText, "拆解專案需求", "請協助我釐清以下需求，拆成可指派的任務並列出驗收條件：", "pm"],
@@ -29,6 +32,7 @@ function MessageRow({message: m, members, task, retry, pending}: {
   message: Message; members: Member[]; task?: () => void; retry: (a: Member) => void; pending: Member[];
 }) {
   const [copied, setCopied] = useState(false);
+  if(!m.agentId && m.source==="討論紀錄") return <div className="meeting-event"><b>系統紀錄</b>　{m.body}</div>;
   const targets = JSON.parse(m.targets) as {id: string; source: string}[];
   return <article className="message">
     {m.role ? <div className={"avatar "+m.role}><BotFace role={m.role} size={35}/></div> : <div className="avatar me">{m.body.startsWith("本機驗證紀錄\n")?"驗":"我"}</div>}
@@ -39,6 +43,7 @@ function MessageRow({message: m, members, task, retry, pending}: {
         <time>{new Date(m.createdAt).toLocaleTimeString("zh-TW", {hour:"2-digit", minute:"2-digit", hour12:false})}</time>
       </div>
       {!!targets.length && <div className="targets">{targets.map(t => <span key={t.id}>@{members.find(a => a.id === t.id)?.name ?? t.source} </span>)}</div>}
+      {m.role && m.replyTo && <small className="chat-capability">一般對話 · 單輪回覆，未觸發派工或工具</small>}
       {m.role ? <RichText text={m.body}/> : <div className="human-text">{m.body}</div>}
       <div className="message-tools">
         <button onClick={async () => {await navigator.clipboard.writeText(m.body); setCopied(true); setTimeout(() => setCopied(false),1600);}}>
@@ -54,10 +59,27 @@ function MessageRow({message: m, members, task, retry, pending}: {
 
 export default function Studio() {
   const {board,setBoard,loading,load,health,checking,error,setError,open,setNav,panel,setPanel,fold,setFold,
-    busy,setBusy,draft,setDraft,manageRoom}=useWorkspace();
+    busy,setBusy,draft,setDraft,choose}=useWorkspace();
   const {members, rooms, roomId, tasks, messages, flow}=board;
-  const [archiving,setArchiving]=useState(false);
-  const [starting,setStarting]=useState(false);
+  const [starting,setStarting]=useState<"new"|"here"|Decision>();
+  const [flowReveal, setFlowReveal] = useState(0);
+  const [settings,configure]=useState(defaults);
+  const [preferredMode,selectMode]=useState(defaults.mode);
+  const [workspace,showSpace]=useState<"scope"|"reports"|"changes">();
+  const space=board.workspace?.space;
+  const localOnly=space?.local||board.workspace?.restricted;
+  const [opening,showMeeting]=useState(false);
+  const [pending,waitForMeeting]=useState(false);
+  const decisionRef=useRef<HTMLDivElement>(null);
+  const meeting=activeMeeting(board.meeting)?board.meeting:null;
+  const approval=typeof starting==="object"?starting:undefined;
+  const goal=approval&&meeting?decisionGoal(meeting,approval):undefined;
+  const developing=!!flow && !["done","cancelled"].includes(flow.phase);
+  const mode=developing?"chat":space&&preferredMode==="develop"?"team":preferredMode;
+  useEffect(()=>{
+    const saved=preferences();
+    configure(saved); selectMode(saved.mode);setStarting(undefined);showMeeting(false);showSpace(undefined);
+  },[roomId]);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     setSlow(false);
@@ -69,7 +91,7 @@ export default function Studio() {
   const feed = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
-  const ready = members.filter(m => available(m,health));
+  const ready = members.filter(m => available(m,health)&&(!localOnly||m.provider==="ollama")&&(!space||canRead(m)));
   const {recipients, issue} = routeDraft(draft, members, ready);
   const cloud = [...new Set(recipients.filter(a => a.provider !== "ollama").map(sourceLabel))];
   const hint = checking || loading ? "正在檢查模型連線…" : issue ||
@@ -78,31 +100,58 @@ export default function Studio() {
   const archivedRoom = board.archives.find(r=>r.id===roomId);
   const room = archivedRoom ?? rooms.find(r=>r.id===roomId);
   const archived = !!archivedRoom;
-  const canArchive = !flow || ["done","cancelled"].includes(flow.phase);
+  const canArchive = !meeting && !developing;
   const running = flow?.phase === "running";
+  const visibleFlow = meeting ? null : flow;
+  const canStartFlow = !archived && !checking && !loading && !busy && !running && !meeting;
+
+  function revealFlow() {
+    if (window.matchMedia("(max-width:1060px)").matches) setPanel(true);
+    else setFold(false);
+    setFlowReveal(count => count + 1);
+  }
   const activeId = running && flow ? flow.roster[workingRole(flow)].id : undefined;
   useEffect(()=>()=>{request.current?.abort();request.current=null;},[]);
   useEffect(() => {
-    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
-  }, [messages.length, roomId, busy]);
+    if (meeting?.phase==="decision" && decisionRef.current) decisionRef.current.scrollIntoView({block:"start"});
+    else if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [messages.length, roomId, busy,meeting?.phase]);
   useEffect(() => {
-    if (!running || loading) return;
+    if ((!running && meeting?.phase!=="running") || loading) return;
     const timer = setInterval(() => load(roomId).catch(e=>setError(e.message)),2000);
     return () => clearInterval(timer);
-  }, [running,roomId,loading]);
+  }, [running,roomId,loading,meeting?.phase]);
+  async function launchMeeting(data:object) {
+    await api("openMeeting",{roomId,...data});
+    showMeeting(false);setDraft("");setError("");
+    await load(roomId).catch(e=>setError(e.message));
+  }
+  async function controlMeeting(command:string,text?:string) {
+    if(!meeting || pending) return;
+    waitForMeeting(true);setError("");
+    try {
+      await api("meeting",{roomId,id:meeting.id,revision:meeting.revision,command,text});
+      if(text)setDraft("");
+      if(command==="cancel") selectMode("chat");
+    } catch(e) {setError((e as Error).message);}
+    finally {await load(roomId).catch(e=>setError(e.message));waitForMeeting(false);}
+  }
   async function begin(data: object) {
     const result = await api<{roomId:string}>("startFlow",data);
-    setStarting(false); setError(""); setDraft("");
+    setStarting(undefined); selectMode("chat");setError(""); setDraft("");
     window.history.replaceState(null,"","/?room="+result.roomId);
     await load(result.roomId);
   }
-  async function control(command:string, proof?:string) {
-    if (!flow) return;
-    setError("");
-    try {
-      await api("controlFlow",{roomId,taskId:flow.taskId,revision:flow.revision,command,proof});
-    } catch(e) {setError((e as Error).message);}
-    await load(roomId).catch(e=>setError(e.message));
+  async function control(command:string, proof?:string, revision=flow?.revision) {
+    if (!flow) throw Error("找不到這次派工。");
+    await api("controlFlow",{roomId,taskId:flow.taskId,revision,command,proof});
+    await load(roomId);
+  }
+  async function previewResume() {
+    if (!flow) throw Error("找不到這次派工。");
+    return api<FlowResumePlan>("controlFlow",{
+      roomId,taskId:flow.taskId,revision:flow.revision,command:"previewResume"
+    });
   }
   useEffect(() => {
     if (input.current) {
@@ -111,7 +160,16 @@ export default function Studio() {
     }
   }, [draft]);
   async function send(retry?: {message: Message; agent: Member}) {
-    if (archived || running || request.current || checking || loading || !roomId || (!retry && (!draft.trim() || !recipients.length))) return;
+    if (archived || running || request.current || checking || loading || pending || !roomId || (!retry && !draft.trim())) return;
+    if (meeting) return controlMeeting("supplement",draft);
+    if (!retry && mode!=="chat") {
+      if(space&&mode==="develop")return setError("已綁定工作區。請先用團隊討論完成會前準備並核准方案。");
+      if (developing) return setError("請先驗收或中止這次派工。");
+      if(mode==="team") showMeeting(true);
+      else setStarting("here");
+      return;
+    }
+    if(!retry && !recipients.length) return;
     const ctrl = new AbortController();
     request.current = ctrl;
     setBusy("傳送中"); setError("");
@@ -148,13 +206,23 @@ export default function Studio() {
         <Hash size={21}/><h1>{room?.name ?? (loading ? "載入中…" : "專案聊天室")}</h1>
         {archived ? <Link className="archive-back" href="/archives">返回封存管理</Link> : <>
           {room && <button className="tool archive-toggle" aria-label="封存討論串"
-            title={!canArchive ? "請先驗收或中止派工" : draft ? "請先處理未送出的草稿" : "封存討論串"}
-            disabled={!canArchive || !!busy || loading || !!draft} onClick={()=>setArchiving(true)}><Archive size={18}/></button>}
-          <button className="start-flow" disabled={checking || loading || !!busy || running} onClick={()=>setStarting(true)}>自動派工</button>
+            title={!canArchive ? "請先結束討論或派工" : draft ? "請先處理未送出的草稿" : "封存討論串"}
+            disabled={!canArchive || !!busy || loading || !!draft} onClick={()=>choose(room,"archive")}><Archive size={18}/></button>}
         </>}
-        <button className="tool" title="切換成員與任務" onClick={() => window.innerWidth <= 1060 ? setPanel(!panel) : setFold(!fold)}><PanelRight size={20}/></button>
+        {visibleFlow ? <button className="start-flow flow-entry" onClick={revealFlow} aria-controls="dispatch-panel"
+          aria-label={"查看自動派工 · " + flowLabel(visibleFlow)} title={flowLabel(visibleFlow)}>
+          <span>自動派工</span><small>{flowLabel(visibleFlow)}</small>
+        </button> : !archived && <button className="start-flow" disabled={!canStartFlow}
+          onClick={()=>setStarting("new")}>自動派工</button>}
+        <button className="tool" title="切換派工、成員與任務" aria-label="切換右側欄" onClick={() => window.innerWidth <= 1060 ? setPanel(!panel) : setFold(!fold)}><PanelRight size={20}/></button>
       </header>
-      {flow && <FlowPanel key={flow.taskId} flow={flow} download={board.download} control={control}/>}
+      {!archived && roomId && <div className="space-strip">
+        <button onClick={()=>showSpace("scope")} disabled={!!busy||loading}><FolderOpen size={16}/>專案工作區{space?" · "+space.files.length+" 份":" · 加入資料"}</button>
+        <small>{localOnly?"僅限地端":space?"可供選定成員閱讀":"綁定參考文件或程式碼"}</small>
+        {board.meeting?.prep && board.meeting.prep.version===space?.version&&<button onClick={()=>showSpace("reports")}>準備報告</button>}
+        {(space?.files.some(f=>f.editable)||!!board.workspace?.changes.length)&&<button onClick={()=>showSpace("changes")}>修改紀錄</button>}
+      </div>}
+      {meeting && <MeetingBar m={meeting} space={space} reports={()=>showSpace("reports")} busy={pending} control={controlMeeting} review={()=>decisionRef.current?.scrollIntoView({block:"start"})}/>}
       <div className="feed" ref={feed}>
         {!messages.length && !loading && !archived && <section className="welcome">
           <Trio/>
@@ -169,13 +237,19 @@ export default function Studio() {
           )}</div>
         </section>}
         {messages.map(m => <MessageRow message={m} key={m.id} members={members}
-          pending={m.agentId || busy || running || archived ? [] : ready.filter(a => {
+          pending={m.agentId || busy || running || archived || meeting ? [] : ready.filter(a => {
             const targets = JSON.parse(m.targets) as {id: string; source: string}[];
             return targets.some(t => t.id === a.id && t.source === sourceLabel(a))
               && !messages.some(reply => reply.replyTo === m.id && reply.agentId === a.id);
           })}
           retry={agent => send({message:m, agent})}
-          task={archived ? undefined : () => open({kind:"task", body:m.body, owner:m.agentId ?? undefined})}/>)}
+          task={archived || meeting ? undefined : () => open({kind:"task", body:m.body, owner:m.agentId ?? undefined})}/>)}
+        {meeting?.phase==="decision" && <div ref={decisionRef}><Decisions key={meeting.id+":"+meeting.revision} m={meeting}
+          control={controlMeeting} approve={setStarting} busy={pending||!!draft.trim()}/></div>}
+        {board.meeting?.phase==="approved" && <details className="decision-record">
+          <summary>查看已核准的方案與表決紀錄</summary>
+          <Decisions readOnly m={board.meeting} control={controlMeeting} approve={setStarting} busy/>
+        </details>}
         {busy && <div className="thinking"><LoaderCircle size={17}/>{busy}…{slow && " 首次載入模型可能需要幾分鐘。"}</div>}
       </div>
       <div className="entry">
@@ -184,7 +258,8 @@ export default function Studio() {
         {!loading && !roomId ? <button className="primary" onClick={() => open({kind:"room"})}>新增討論串</button> :
         <div className="composer">
           <MentionInput input={input} value={draft} setValue={setDraft} ready={ready}
-            readOnly={busy === "傳送中"} send={() => send()}/>
+            placeholder={meeting?"補充需求或回答提問，送出後重新釐清與提案…":mode==="team"?"提出想討論的問題、目標或限制…":mode==="develop"?"輸入開發需求與驗收條件…":undefined}
+            readOnly={pending || busy === "傳送中"} send={() => send()}/>
           <div className="tools">
             <input type="file" hidden ref={file} onChange={async e => {
               const f = e.target.files?.[0]; e.target.value = "";
@@ -196,16 +271,25 @@ export default function Studio() {
               setDraft(next);
             }}/>
             <button className="tool" title="加入文字或程式碼檔案" onClick={() => file.current?.click()}><Paperclip size={18}/></button>
+            {meeting?<small>補充討論</small>:<select className="mode-select" aria-label="工作模式" disabled={!!busy||running}
+              value={mode} onChange={e=>selectMode(e.target.value as typeof mode)}>
+              {Object.entries(modes).map(([key,label])=><option key={key} value={key} disabled={developing&&key!=="chat"||!!space&&key==="develop"}>{label}</option>)}
+            </select>}
             {busy ? <button className="send" title="停止" onClick={() => request.current?.abort()}><Square size={15} fill="currentColor"/></button> :
-              <button className="send" title="傳送訊息" disabled={running || !draft.trim() || !recipients.length || checking || loading} onClick={() => send()}><ArrowUp size={20} strokeWidth={2.5}/></button>}
+              <button className="send" title="傳送訊息" disabled={running || pending || !draft.trim() || (!meeting && mode==="chat" && !recipients.length) || checking || loading} onClick={() => send()}><ArrowUp size={20} strokeWidth={2.5}/></button>}
           </div>
         </div>}
-        <div className="hint"><div className={issue && !checking ? "routing-error" : ""} aria-live="polite">{running ? "自動派工進行中，暫停一般訊息" : hint}</div>
+        <div className="hint"><div className={!meeting && mode==="chat" && issue && !checking ? "routing-error" : ""} aria-live="polite">
+          {running ? "自動派工進行中，暫停一般訊息" : meeting ? "補充會傳給本次成員，重新提案並清除本次計票。" :
+            mode==="team"?space?"全員讀完快照並就緒後開始討論。":"送出後選擇成員，核准前只討論。":mode==="develop"?"送出後確認需求、分工及工具權限。":hint}</div>
           <span>Enter 傳送　Shift + Enter 換行</span>
         </div></>}
       </div>
     </main>
-    <aside className="people">
+    <aside className="people" aria-label="派工、成員與任務">
+      {visibleFlow && <FlowPanel key={visibleFlow.taskId} flow={visibleFlow} download={board.download}
+        control={control} reveal={flowReveal} start={!archived ? ()=>setStarting("new") : undefined}
+        previewResume={archived ? undefined : previewResume} canStart={canStartFlow}/>}
       <header><Users size={18}/><h2>團隊成員</h2><em>{members.length}</em>
         <button title="新增成員" className="tool" onClick={() => open({kind:"member"})}><UserRoundPlus size={18}/></button>
       </header>
@@ -213,6 +297,7 @@ export default function Studio() {
         {members.map(m => <button className="person" key={m.id} title={"編輯 "+m.name} onClick={() => open({kind:"member",agent:m})}>
           <div className={"avatar "+m.roles[0]}><BotFace role={m.roles[0]} size={34}/><i className={available(m,health) ? "online":""}/></div>
           <div><div className="byline"><b>{m.name}</b><span className={"badge "+m.roles[0]}>{roles[m.roles[0]]}</span></div>
+            {meeting && <small className={meeting.phase==="running"&&meeting.participants[meeting.cursor].id===m.id?"working":""}>{memberProgress(meeting,m.id)}</small>}
             {running && flow && <small className={activeId===m.id ? "working":""}>
               {activeId===m.id ? "● "+stageLabel(flow)+"中" :
                 steps.slice(flow.index+1).some(s=>flow.roster[s.role].id===m.id) ? "等待交接" :
@@ -224,7 +309,7 @@ export default function Studio() {
         <button className="add" onClick={() => open({kind:"member"})}><Plus size={16}/>新增成員</button>
       </section>
       <header><ListChecks size={19}/><h2>討論任務</h2><em>{tasks.length}</em>
-        <button title="建立任務" className="tool" disabled={!roomId || archived} onClick={() => open({kind:"task"})}><Plus size={18}/></button>
+        <button title="建立任務" className="tool" disabled={!roomId || archived || !!meeting} onClick={() => open({kind:"task"})}><Plus size={18}/></button>
       </header>
       {!tasks.length && <div className="empty"><ClipboardList size={30} strokeWidth={1.45}/><b>還沒有任務</b><small>可將討論訊息轉為任務，<br/>指派給團隊成員。</small></div>}
       {tasks.map(t => <Link className="task-link" key={t.id} href={"/tasks/"+t.id}>
@@ -232,7 +317,10 @@ export default function Studio() {
         <div>{t.title}<small>{flow?.taskId===t.id ? flowLabel(flow) : (members.find(a => a.id === t.currentOwnerAgentId)?.name ?? "未指派")+" · "+stage(t.status)}</small></div><ChevronRight size={14}/>
       </Link>)}
     </aside>
-    {archiving && room && <RoomConfirmation room={room} close={()=>setArchiving(false)} apply={manageRoom}/>}
-    {starting && <StartFlow ready={ready} draft={draft} start={begin} close={()=>setStarting(false)}/>}
+    {workspace&&<SpaceDialog initial={workspace} control={controlMeeting} close={()=>showSpace(undefined)} busy={pending}/>}
+    {opening && <StartMeeting space={space} topic={draft} ready={ready} settings={settings} start={launchMeeting} close={()=>showMeeting(false)}/>}
+    {starting && (!approval || goal) && <StartFlow ready={ready} draft={goal??draft} start={begin} close={()=>setStarting(undefined)}
+      roomId={starting==="new"?undefined:roomId} title={approval?meeting?.plans[approval.primary].title:undefined}
+      decision={approval} host={approval?meeting?.participants[0].id:undefined} repairs={meeting?.settings.repairs??settings.repairs}/>}
   </>;
 }

@@ -8,11 +8,12 @@ type Props = {
   value: string;
   setValue: (text: string) => void;
   ready: Member[];
+  placeholder?:string;
   readOnly: boolean;
   send: () => void;
 };
 
-export function MentionInput({input, value, setValue, ready, readOnly, send}: Props) {
+export function MentionInput({placeholder,input, value, setValue, ready, readOnly, send}: Props) {
   const [cursor, setCursor] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -48,7 +49,7 @@ export function MentionInput({input, value, setValue, ready, readOnly, send}: Pr
   }
 
   return <div className="mention-input">
-    <textarea placeholder="輸入需求，用 @ 點名一位或多位成員，或用 @all…"
+    <textarea placeholder={placeholder??"輸入需求，用 @ 點名一位或多位成員，或用 @all…"}
       aria-label="訊息" aria-autocomplete="list" aria-controls={open ? "mention-list" : undefined}
       aria-activedescendant={open ? "mention-"+active : undefined}
       readOnly={readOnly} ref={input} rows={1} maxLength={16000} value={value}

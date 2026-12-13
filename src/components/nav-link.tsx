@@ -8,12 +8,13 @@ import {
   Inbox, KanbanSquare, LayoutDashboard, ListChecks, MessageSquareText, Plus, Radar,
   Settings2, SquarePen, SquareTerminal, UsersRound, type LucideIcon
 } from "lucide-react";
+import { RoomMenu, type ChooseRoom } from "./room-menu";
 import type { RoomSummary } from "@/lib/chat";
 
 type Entry = readonly [string,string,LucideIcon];
 const main:Entry[] = [
   ["/dashboard","總覽",LayoutDashboard], ["/board","任務看板",KanbanSquare],
-  ["/agents","成員管理",UsersRound], ["/reports","驗測與驗收報告",ClipboardCheck]
+  ["/agents","成員管理",UsersRound], ["/collaboration","協作設定",Settings2], ["/reports","驗測與驗收報告",ClipboardCheck]
 ];
 const tracking:Entry[] = [
   ["/blocked","待處理事項",ListChecks], ["/questions","問題收件匣",Inbox]
@@ -36,9 +37,9 @@ export function sectionFor(path:string) {
 type RailProps = {
   rooms:RoomSummary[]; roomId:string; archives:number; archived:boolean; loading:boolean;
   busy:boolean; checking:boolean; online:number; close:()=>void;
-  create:()=>void; connect:()=>void; change:(id:string)=>void;
+  choose:ChooseRoom; create:()=>void; connect:()=>void; change:(id:string)=>void;
 };
-export function NavigationRail({rooms,roomId,archives:count,archived,loading,busy,checking,online,close,create,connect,change}:RailProps) {
+export function NavigationRail({rooms,roomId,archives:count,archived,loading,busy,checking,online,close,create,connect,change,choose}:RailProps) {
   const path=usePathname();
   const [expanded,setExpanded]=useState<string>();
   const activeGroup=sectionFor(path).group;
@@ -76,10 +77,13 @@ export function NavigationRail({rooms,roomId,archives:count,archived,loading,bus
       </nav>
       <div className="rail-title">討論串<button className="tool" title="建立討論串" disabled={busy || loading} onClick={create}><Plus size={17}/></button></div>
       <div className="room-list">{!loading && !rooms.length && <small className="no-chats">尚無討論串</small>}
-        {rooms.map(r=><button disabled={busy || loading} className={r.id===roomId ? "current":""} title={r.name}
-          aria-current={r.id===roomId ? "page":undefined} key={r.id} onClick={()=>change(r.id)}>
-          <Hash size={17}/><span>{r.name}</span>
-        </button>)}
+        {rooms.map(r=><div key={r.id} className={"room-row"+(r.id===roomId?" current":"")}>
+          <button disabled={busy || loading} title={r.name}
+            aria-current={r.id===roomId ? "page":undefined} onClick={()=>change(r.id)}>
+            <Hash size={17}/><span>{r.name}</span>
+          </button>
+          <RoomMenu room={r} disabled={busy || loading} choose={choose}/>
+        </div>)}
       </div>
     </div>
     <button className="connect" onClick={connect}><Cable size={18}/>模型連線<span><i className={online?"online":""}/>{checking?"…":online+" / 3"}</span></button>

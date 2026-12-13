@@ -1,0 +1,44 @@
+.space-strip,.readiness,.space-actions,.space-tabs,.source-row>div,.source-list>div {
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap
+}
+.space-strip {padding:7px 25px;border-bottom:1px solid #e3eaf8;font-size:12px;color:#34568a;background:#fcfdff}
+.studio .space-strip button,.studio .readiness button,.studio .space-tabs button {
+  padding:5px 9px;border-radius:7px;font-weight:600;color:#2b56b3;background:#eef4ff
+}
+.studio .space-strip button:hover,.studio .readiness button:hover {background:#dfeaff}
+.space-strip small {margin-right:auto}
+.readiness {margin-top:6px;font-size:12px;color:#465b7e}
+.studio dialog:has(.space-body){width:min(730px,95vw);max-height:92dvh;overflow:auto}
+.space-body,.studio dialog fieldset.scope-editor,.source-info,.reader-list {display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.space-body>*,.scope-editor>*,.source-info>*,.reader-list>* {min-width:0}
+.studio .space-tabs {gap:5px;border-bottom:1px solid var(--stroke);padding-bottom:9px}
+.studio .space-tabs button {background:white;color:#5f7090}
+.studio .space-tabs button[aria-pressed=true] {background:#e9f0ff;color:#214dbc}
+.source-row>div {flex-wrap:nowrap}
+.source-row>div input {flex:1;min-width:0}
+.scope-editor>button {justify-self:start}
+.space-body .source-info,.source-row {border:1px solid #dbe4f1;border-radius:11px;padding:12px;background:#f9fbff}
+.space-body .source-row {padding:10px 11px 5px}
+.space-body .source-row label {margin-top:8px}
+.source-list {overflow:auto;max-height:25dvh}
+.source-list>div {padding:8px 4px;border-bottom:1px solid var(--stroke);font-size:13px}
+.source-list>div span {flex:1;min-width:0}
+.studio .source-list button,.space-body summary {color:#305bb8;cursor:pointer;font-size:13px}
+.space-body pre {max-height:36dvh;max-width:100%;white-space:pre;overflow:auto;padding:12px;font-size:12px;line-height:1.7;background:#19263f;color:#f0f6ff;border-radius:10px}
+.space-body .error-list {background:#fff2ed;color:#a44026;padding:12px;border-radius:10px;max-height:22dvh;overflow:auto}
+.studio .space-actions {justify-content:flex-end}
+.studio .reader-list>button {display:grid;grid-template-columns:minmax(60px,1fr) 2fr 1.5fr 74px;padding:9px;gap:10px;font-size:13px;text-align:left;border:1px solid var(--stroke);border-radius:10px}
+.studio .reader-list>button[aria-pressed=true] {background:#edf4ff;border-color:#98b8fd}
+.reader-list progress {width:100%;accent-color:#227b64}
+.studio .local-warning {padding:10px;color:#86430f;background:#fff3df;border-radius:8px}
+.read-note {margin:8px 0;padding:9px 0;border-top:1px solid #dae3ef;font-size:13px}
+.report-text {white-space:pre-wrap;line-height:1.8}
+.studio .space-body small {line-height:1.6}
+@media(max-width:650px) {
+ .studio .reader-list>button {grid-template-columns:1fr 1fr}
+ .studio .space-strip{padding:5px 10px;gap:5px}
+ .space-strip small {display:none}
+ .studio dialog:has(.space-body) .modal-inner{padding:16px}
+ .studio dialog .space-body .pair {grid-template-columns:1fr}
+ .studio .space-tabs button {padding:5px}
+}

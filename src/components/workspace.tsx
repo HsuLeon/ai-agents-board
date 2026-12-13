@@ -6,8 +6,9 @@ import Link from "next/link";
 import { ArrowLeft, Menu, X } from "lucide-react";
 import { Dialogs, type DialogState } from "./chat-dialogs";
 import { NavigationRail, sectionFor } from "./nav-link";
-import type { RoomOperation } from "./archive-manager";
-import type { Discussion, Health } from "@/lib/chat";
+import { RoomConfirmation, type RoomOperation } from "./archive-manager";
+import type { ChooseRoom } from "./room-menu";
+import type { Discussion, Health, RoomSummary } from "@/lib/chat";
 
 export async function api<T>(action: string, data: object = {}, signal?: AbortSignal): Promise<T> {
   const res = await fetch("/api/chat", {method: "POST", headers: {"Content-Type": "application/json", "X-Board-Chat": "1"},
@@ -28,6 +29,13 @@ function useWorkspaceState() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState<DialogState>();
+
+  const [confirmation,confirm]=useState<{room:RoomSummary;beforeDelete:boolean}>();
+  const choose:ChooseRoom=(room,choice)=>{
+    setNav(false);
+    if(choice==="rename") open({kind:"renameRoom",room});
+    else confirm({room,beforeDelete:choice==="delete"});
+  };
 
   const [busy, setBusy] = useState("");
 
@@ -62,13 +70,13 @@ function useWorkspaceState() {
     setLoading(false);
   }
   const manageRoom:RoomOperation = async(action,selected)=>{
-    await api(action,{roomId:selected.id,updatedAt:selected.updatedAt,
+    if (action==="archiveRoom" && drafts[selected.id]) throw Error("這個討論串有未送出的草稿，請先送出或清空再封存。");
+    const result=await api<{updatedAt?:string}>(action,{roomId:selected.id,updatedAt:selected.updatedAt,
       confirmId:action==="deleteArchive" ? selected.id : undefined});
-    if (action==="archiveRoom") {
-      setDraft("");
-      window.history.replaceState(null,"","/");
-    }
-    await load();
+    const leaving=action==="archiveRoom" && roomId===selected.id;
+    if (leaving) window.history.replaceState(null,"","/");
+    await load(leaving ? undefined : roomId);
+    return result.updatedAt;
   };
   async function refresh() {
     setChecking(true);
@@ -96,7 +104,7 @@ function useWorkspaceState() {
   }
 
   useEffect(()=>{
-    setNav(false); setPanel(false); setDialog(undefined);
+    setNav(false); setPanel(false); setDialog(undefined); confirm(undefined);
     setBusy(""); setError(""); setLoading(true);
     const urlRoom = new URL(location.href).searchParams.get("room");
     load(urlRoom || localStorage.getItem("board.room") || undefined, !urlRoom)
@@ -104,7 +112,7 @@ function useWorkspaceState() {
     return ()=>{loadVersion.current++;};
   },[path]);
   useEffect(()=>{refresh();},[]);
-  return {board,setBoard,load,loading,error,setError,health,checking,refresh,manageRoom,open,dialog,
+  return {board,setBoard,load,loading,error,setError,health,checking,refresh,manageRoom,choose,confirmation,cancelRoom:()=>confirm(undefined),open,dialog,
     closeDialog:()=>setDialog(undefined),save,changeRoom,nav,setNav,panel,setPanel,fold,setFold,
     busy,setBusy,draft,setDraft};
 }
@@ -131,7 +139,7 @@ export function Workspace({children}:{children:ReactNode}) {
       {(nav || panel) && <button className="shade" aria-label="關閉側欄" onClick={dismiss}/>}
       <NavigationRail rooms={board.rooms} roomId={isChat?board.roomId:""} archives={board.archives.length}
         archived={isChat && board.archives.some(r=>r.id===board.roomId)}
-        busy={!!busy} loading={loading} checking={checking} online={online} close={dismiss}
+        choose={state.choose} busy={!!busy} loading={loading} checking={checking} online={online} close={dismiss}
         create={()=>open({kind:"room"})} connect={()=>{open({kind:"health"});state.refresh();}} change={state.changeRoom}/>
       {management ? <main className="workspace-page" key={path}>
         <header className="topic workspace-bar">
@@ -144,6 +152,7 @@ export function Workspace({children}:{children:ReactNode}) {
           {children}
         </div>
       </main> : children}
+      {state.confirmation && <RoomConfirmation {...state.confirmation} close={state.cancelRoom} apply={state.manageRoom}/>}
       {dialog && <Dialogs state={dialog} health={health} members={board.members} close={state.closeDialog}
         save={state.save} refresh={state.refresh} checking={checking}/>}
     </div>

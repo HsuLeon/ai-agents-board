@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ModelPicker, ToolSettings } from "./model-settings";
 import { Check, Cloud, Cpu, RefreshCw, X } from "lucide-react";
-import { sources, type Health, type Member, type Source } from "@/lib/chat";
+import { sources, type Health, type Member, type RoomSummary, type Source } from "@/lib/chat";
 import { roleLabels as roles } from "@/lib/ui-text";
 
 
-export type DialogState = {kind: "room" | "health"} | {kind: "member"; agent?: Member} | {kind: "task"; body?: string; owner?: string};
+export type DialogState = {kind: "room" | "health"} | {kind:"renameRoom";room:RoomSummary} | {kind: "member"; agent?: Member} | {kind: "task"; body?: string; owner?: string};
 export type Save = (data: Record<string,unknown>) => Promise<void>;
 
 export function Modal({title, close, children}: {title: string; close: () => void; children: ReactNode}) {
@@ -15,7 +15,7 @@ export function Modal({title, close, children}: {title: string; close: () => voi
     el.showModal();
     return () => el.close();
   }, []);
-  return <dialog ref={ref} onCancel={close} onClick={e => {if (e.target === ref.current) close();}}>
+  return <dialog ref={ref} onCancel={e=>{e.preventDefault();close();}} onClick={e => {if (e.target === ref.current) close();}}>
     <div className="modal-inner">
       <header><h2>{title}</h2><button className="tool" onClick={close} aria-label="關閉"><X size={19}/></button></header>
       {children}
@@ -39,7 +39,8 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
     claude: health.claude ? "已透過 Claude 帳戶登入" : 'PowerShell 指令：& "$HOME\\.local\\bin\\claude.exe" auth login',
     ollama: health.models.length ? "本機已安裝 " + health.models.length + " 個模型" : "請開啟 Ollama 並下載模型"
   };
-  const title = state.kind === "room" ? "新增討論串" : state.kind === "health" ? "模型連線" :
+  const rename = state.kind==="renameRoom" ? state.room : undefined;
+  const title = rename ? "重新命名討論串" : state.kind === "room" ? "新增討論串" : state.kind === "health" ? "模型連線" :
     state.kind === "task" ? "建立任務" : agent ? "編輯成員" : "新增成員";
   return <Modal title={title} close={close}>
     {state.kind === "health" ? <>
@@ -56,11 +57,11 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
       const fields = Object.fromEntries(form);
       setSaving(true);
       try {
-        await save({...fields, action: state.kind, ...(state.kind === "member" ? {id: agent?.id, roles: form.getAll("roles"), tools:form.getAll("tools")} : {})});
+        await save({...fields, action: state.kind, ...(rename ? {roomId:rename.id,updatedAt:rename.updatedAt} : {}), ...(state.kind === "member" ? {id: agent?.id, roles: form.getAll("roles"), tools:form.getAll("tools")} : {})});
       } catch(e) { setError((e as Error).message); }
       finally { setSaving(false); }
     }}>
-      {state.kind === "room" && <label>討論串名稱<input autoFocus name="name" required maxLength={60} placeholder="例如：會員登入功能"/></label>}
+      {(state.kind === "room" || rename) && <label>討論串名稱<input autoFocus name="name" defaultValue={rename?.name} required maxLength={60} placeholder="例如：會員登入功能"/></label>}
       {state.kind === "member" && <>
         <div className="pair">
           <label>名稱<input name="name" defaultValue={agent?.name} required maxLength={50}/></label>
@@ -100,7 +101,7 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
       </>}
       {error && <div role="alert">{error}</div>}
       <footer><button type="button" className="outline" onClick={close}>取消</button>
-        <button disabled={saving} className="primary"><Check size={16}/>{state.kind === "member" ? "儲存設定" : title}</button>
+        <button disabled={saving} className="primary"><Check size={16}/>{rename ? "儲存名稱" : state.kind === "member" ? "儲存設定" : title}</button>
       </footer>
     </form>}
   </Modal>;

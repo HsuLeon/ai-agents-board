@@ -1,22 +1,29 @@
 import { after } from "next/server";
+import type { Prisma } from "@prisma/client";
+import {info,restrictRoom} from "./space-store";
+import {canRead,readyBarrier} from "./space";
+import { activeMeeting, decisionGoal, decisionSchema } from "./meeting";
+import { readMeeting, persist } from "./meeting-runner";
 import { z } from "zod";
 import { prisma } from "./prisma";
 import { getAgent } from "./db";
 import { complete, checkHealth } from "./chat-providers";
 import { build, casesFrom, Diagnostic, msvc, pack, sourceFor, testBuild, writeSource } from "./project-tools";
 import { available, replyLabel, sourceLabel, type Member } from "./chat";
-import { archivePrefix, boardStatus, flowLabel, steps, workingRole, stageLabel, missingTools, type Flow, type Roster } from "./dispatch";
+import { archivePrefix, boardStatus, flowLabel, steps, workingRole, stageLabel, missingTools, type Flow, type FlowResumePlan, type ResumePhase, type Roster } from "./dispatch";
 
 const entry = z.object({id:z.string().min(1), name:z.string().min(1), source:z.string().min(1)});
 export const startSchema = z.object({
   action:z.literal("startFlow"), key:z.string().uuid(), title:z.string().trim().min(1).max(60),
-  goal:z.string().trim().min(1).max(16000), needProof:z.boolean(),
+  goal:z.string().trim().max(100000), needProof:z.boolean(),
+  roomId:z.string().min(1).max(100).optional(), decision:decisionSchema.optional(),
+  repairs:z.number().int().min(0).max(5).optional(),
   project:z.object({recipe:z.enum(["typescript","win32"]),builder:z.enum(["engineer","reviewer"])}).optional(),
   roster:z.object({pm:entry,engineer:entry,reviewer:entry,qa:entry})
 });
 export const controlSchema = z.object({
   action:z.literal("controlFlow"), roomId:z.string().min(1), taskId:z.string().min(1),
-  revision:z.number().int().nonnegative(), command:z.enum(["cancel","retry","verify","accept"]),
+  revision:z.number().int().nonnegative(), command:z.enum(["cancel","retry","verify","accept","previewResume","resume"]),
   proof:z.string().trim().min(1).max(3000).optional()
 });
 const host = globalThis as typeof globalThis & {boardJobs?:Map<string,AbortController>};
@@ -38,6 +45,8 @@ async function resolveMember(f:Flow) {
       !["ollama","claude","codex"].includes(m.provider) || sourceLabel(m as Member)!==expected.source) {
     throw Error(expected.name+" 的角色、狀態或來源已變更。請還原設定或重新立案。");
   }
+  const cfg=await info(f.roomId);
+  if((cfg.restricted||cfg.space?.local)&&m.provider!=="ollama" || cfg.space&&!canRead(m as Member))throw Error("工作區讀取授權或地端限制不符。");
   if(f.project) {
     const missing=missingTools(m as Member,f.project,role);
     if(missing.length) throw Error(m.name+" 已關閉"+missing.join("、")+"。請檢查權限後重試。");
@@ -49,6 +58,8 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
   const taskId = "job-"+data.key;
   const old = await prisma.task.findUnique({where:{id:taskId},select:{roomId:true}});
   if (old?.roomId) return Response.json({roomId:old.roomId});
+  if(data.decision && !data.roomId) return conflict("請回到原討論串確認。");
+  if(!data.decision && (!data.goal || data.goal.length>16000)) return conflict("請填寫需求，最多 16,000 字。");
   if (data.title.startsWith(archivePrefix)) return conflict("請改用未封存的名稱。");
   if(data.project && data.needProof) return conflict("自動建置不需要手動暫停。");
   const health = await checkHealth();
@@ -68,18 +79,43 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
     return conflict("無法使用 MSVC，請安裝 Windows C++ x64 建置工具及 Windows SDK。");
   }
   const f = await prisma.$transaction(async tx => {
-    const {id:roomId} = await tx.chatRoom.create({data:{name:data.title}});
+    const room=data.roomId?await tx.chatRoom.findUnique({where:{id:data.roomId}}):await tx.chatRoom.create({data:{name:data.title}});
+    if(!room || room.name.startsWith(archivePrefix)) return null;
+    const roomId=room.id;
+    const meeting=await readMeeting(roomId,tx);
+    const cfg=await info(roomId,tx);
+    if(cfg.space && !data.decision)return null;
+    if(cfg.restricted || cfg.space?.local){
+      if(Object.values(data.roster).some(a=>!team.some(m=>m.id===a.id&&m.provider==="ollama")))return null;
+      await restrictRoom(roomId,tx);
+    }
+    if(cfg.space && (!meeting?.prep||!readyBarrier(cfg.space,meeting.prep,meeting.participants.length)||
+      Object.values(data.roster).some(a=>!team.some(m=>m.id===a.id&&canRead(m)))))return null;
+    const oldFlow=await tx.taskArtifact.findUnique({where:{id:artifact(roomId)}});
+    if(oldFlow && !["done","cancelled"].includes(JSON.parse(oldFlow.content).phase)) return null;
+    let goal=data.goal;
+    if(data.decision) {
+      if(!meeting || data.roster.pm.id!==meeting.participants[0].id) return null;
+      const approved=decisionGoal(meeting,data.decision);
+      if(!approved || approved!==goal) return null;
+      goal=approved;
+      if(!await persist(tx,meeting,{...meeting,phase:"approved",decision:data.decision,note:"已核准開發"},[
+        {body:"已核准主方案「"+meeting.plans[data.decision.primary].title+"」，建立任務「"+data.title+"」。"}
+      ])) return null;
+    } else if(activeMeeting(meeting)) return null;
+    if(oldFlow) await tx.taskArtifact.update({where:{id:oldFlow.id},data:{id:"past:"+oldFlow.taskId}});
     const state:Flow = {taskId,roomId,phase:"running",index:0,revision:0,changes:0,roster:data.roster,
-      history:[],project:data.project,needProof:data.needProof,note:"",started:Date.now()};
-    await tx.chatMessage.create({data:{roomId,author:"我",body:data.goal}});
+      meetingId:data.decision?.id,history:[],repairs:data.repairs,project:data.project,needProof:data.needProof,note:"",started:Date.now()};
+    await tx.chatMessage.create({data:{roomId,author:"我",body:goal}});
     await tx.task.create({data:{
       id:taskId,roomId,title:data.title,currentOwnerAgentId:data.roster.pm.id,currentOwnerRole:"pm",
-      context:{create:{goal:data.goal,background:"獨立的自動派工討論"}},
+      context:{create:{goal,background:data.decision?"團隊討論後核准派工":data.roomId?"討論串內自動派工":"獨立的自動派工討論"}},
       artifacts:{create:{id:artifact(roomId),type:"log",title:"自動派工進度",content:JSON.stringify(state)}},
       transitions:{create:{actorType:"human",toStatus:"planning",reason:"啟動自動派工"}}
     }});
     return state;
   });
+  if(!f) return conflict("方案或討論狀態已變更，請確認表決、主持人及核准內容後再試。");
   schedule(f);
   return Response.json({roomId:f.roomId,taskId});
 }
@@ -87,7 +123,7 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
 // The saved version and chat output change in the same transaction. A stopped
 // or superseded run cannot append a late reply or trigger another handoff.
 async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:string,
-  meta:{source?:string;release?:{title:string;sha256:string};tool?:boolean}={}) {
+  meta:{source?:string;release?:{title:string;sha256:string};tool?:boolean;resuming?:boolean}={}) {
   const {roomId,taskId} = prev;
   const next:Flow = {...prev,...change,revision:prev.revision+1,started:Date.now(),history:[...prev.history]};
   const role=workingRole(prev);
@@ -95,6 +131,7 @@ async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:s
   const active = next.phase==="running";
   const owner = workingRole(next);
   return prisma.$transaction(async tx => {
+    if (meta.resuming && await resumeBlock(prev,tx)) return null;
     const where = {id:artifact(roomId),taskId,content:JSON.stringify(prev)};
     const claimed = await tx.taskArtifact.updateMany({where,data:{content:JSON.stringify(next)}});
     if (!claimed.count) return null;
@@ -122,7 +159,8 @@ async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:s
       status:boardStatus(next), currentOwnerAgentId:active ? next.roster[owner].id : null,
       currentOwnerRole:active ? owner : null,
       transitions:{create:{fromStatus:boardStatus(prev),toStatus:boardStatus(next),
-        actorType:output ? "agent" : "system",actorAgentId:output ? actor.id : null,reason:label+" "+next.note}},
+        actorType:output ? "agent" : meta.resuming ? "human" : "system",
+        actorAgentId:output ? actor.id : null,reason:(meta.resuming ? "恢復派工 · " : "")+label+" "+next.note}},
       ...(output ? {progressReports:{create:{agentId:actor.id,workerStatus:"progress_reported",
         summary:stageLabel(prev)+"回覆已記錄",nextAction:label,handoffReady:true}}} : {}),
       ...(next.phase==="done" ? {acceptanceReports:{create:{summary:"使用者確認交付",decision:"accepted"}}} : {})
@@ -171,10 +209,11 @@ async function promptFor(f:Flow, member:Member) {
 }
 
 function repair(f:Flow):Partial<Flow> {
-  if(f.changes>=2) return {phase:"failed",index:1,operation:undefined,output:undefined,checks:undefined,manualProof:false,
-    note:"已達兩次自動修正上限。可手動重試實作或重新立案。"};
+  const limit=f.repairs??2;
+  if(f.changes>=limit) return {phase:"failed",index:1,operation:undefined,output:undefined,checks:undefined,manualProof:false,
+    note:"已達自動修正上限。可手動重試實作或重新立案。"};
   return {index:1,operation:undefined,output:undefined,checks:undefined,manualProof:false,
-    unverified:false,changes:f.changes+1,note:"退回工程師修正（"+(f.changes+1)+"/2）"};
+    unverified:false,changes:f.changes+1,note:"退回工程師修正（"+(f.changes+1)+"/"+limit+"）"};
 }
 
 async function runOperation(f:Flow,signal:AbortSignal) {
@@ -211,6 +250,7 @@ async function projectReply(f:Flow,answer:string,source:string,signal:AbortSigna
     try {
       signal.throwIfAborted();
       const output=await writeSource(f,answer);
+      signal.throwIfAborted();
       return reply({output,operation:"build",note:"已寫入原始碼。"},answer+"\n\n**本機工具** · 已寫入 "+(win?"main.cpp":"main.ts")+" · SHA-256 "+output.sourceHash);
     } catch(e) {
       if(!(e instanceof Diagnostic)) throw e;
@@ -263,7 +303,7 @@ function schedule(f:Flow) {
         const fix = [2,3].includes(state.index) && /^REVISE\b/i.test(answer);
         const pause = state.index===2 && state.needProof;
         const next:Partial<Flow> = fix
-          ? state.changes < 1 ? {index:1, changes:1, note:"依審查意見修正（上限一次）"}
+          ? state.changes < (state.repairs??1) ? {index:1, changes:state.changes+1, note:"依審查意見修正"}
             : {phase:"failed",note:"修正後仍未通過。請檢視回覆，調整需求後重新立案。"}
           : state.index===steps.length-1 ? {phase:"ready",note:"請核對成果後確認驗收。"}
           : {index:state.index+1,phase:pause ? "verify" : "running",note:""};
@@ -288,21 +328,80 @@ export async function currentFlow(roomId:string) {
   const f = await readFlow(roomId);
   if (f?.phase==="running" && (!jobs.has(f.taskId) || Date.now()-f.started>300000)) {
     if (Date.now()-f.started<5000) return f;
+    const controller = jobs.get(f.taskId);
     const stopped = await advance(f,{phase:"failed",note:"服務曾重啟或執行逾時，請重試本階段。"});
-    if (stopped) jobs.get(f.taskId)?.abort();
+    if (stopped) controller?.abort();
     return stopped ?? readFlow(roomId);
   }
   return f;
 }
 
+async function resumeBlock(f:Flow, db:Prisma.TransactionClient=prisma) {
+  const room = await db.chatRoom.findUnique({where:{id:f.roomId},select:{name:true}});
+  if (!room || room.name.startsWith(archivePrefix)) return "請先還原已封存的討論串。";
+  const meeting = await readMeeting(f.roomId,db);
+  if (activeMeeting(meeting)) return "請先結束目前的團隊討論。";
+
+  const cfg = await info(f.roomId,db);
+  if (cfg.space && (!f.meetingId || meeting?.id!==f.meetingId ||
+      meeting.phase!=="approved" || meeting.prep?.version!==cfg.space.version)) {
+    return "工作區已變更，請依目前資料重新討論並核准派工。";
+  }
+  if (meeting?.id===f.meetingId && meeting?.prep && !cfg.space) {
+    return "原派工的工作區已解除，請重新綁定資料並核准派工。";
+  }
+}
+
+async function phaseToResume(f:Flow):Promise<ResumePhase> {
+  if (f.resumePhase) return f.resumePhase;
+  // Older cancellations only saved the cursor and committed message IDs.
+  const lastId = f.history.at(-1);
+  const last = lastId==null ? null : await prisma.chatMessage.findFirst({
+    where:{id:lastId,roomId:f.roomId},select:{role:true}
+  });
+  if (!f.operation && f.index===steps.length-1 && last?.role==="pm") return "ready";
+  if (!f.project && f.needProof && f.index===3 && last?.role==="reviewer") return "verify";
+  return "running";
+}
+
+async function resumeFlow(f:Flow, preview:boolean):Promise<Response> {
+  if (f.phase!=="cancelled") return conflict("只有已中止的派工可以恢復。");
+  const blocked = await resumeBlock(f);
+  if (blocked) return conflict(blocked);
+
+  const phase = await phaseToResume(f);
+  const next = phase==="verify" || (phase==="ready" && f.unverified)
+    ? "等待你提供本機驗證結果，再交由 "+f.roster.qa.name+" 驗測"
+    : phase==="ready" ? "等待你確認驗收"
+    : "由 "+f.roster[workingRole(f)].name+" 執行"+stageLabel(f);
+  if (preview) return Response.json({revision:f.revision,next} satisfies FlowResumePlan);
+
+  if (phase==="running") {
+    try { await resolveMember(f); }
+    catch (error) { return conflict(error instanceof Error ? error.message : "請確認目前成員的權限。"); }
+  }
+  const note = phase==="running" ? "" : next+"。";
+  const updated = await advance(f,{phase,note,resumePhase:undefined},undefined,undefined,{resuming:true});
+  if (!updated) return conflict("討論或派工狀態已變更，請重新查看下一步。");
+  if (updated.phase==="running") schedule(updated);
+  return Response.json(updated);
+}
+
 export async function controlFlow(data:z.infer<typeof controlSchema>):Promise<Response> {
   const f = await readFlow(data.roomId);
   if (!f || f.taskId!==data.taskId) return conflict("找不到這次派工。");
-  if (f.phase==="cancelled" || f.phase==="done") return conflict("這次派工已結束。");
   const cancel = data.command==="cancel";
   if (!cancel && f.revision!==data.revision) return conflict("進度已更新，請重新確認。");
+  if (data.command==="previewResume" || data.command==="resume") {
+    return resumeFlow(f,data.command==="previewResume");
+  }
+  if (f.phase==="cancelled" || f.phase==="done") return conflict("這次派工已結束。");
+  const controller = cancel ? jobs.get(f.taskId) : undefined;
   let change:Partial<Flow>;
-  if (cancel) change = {phase:"cancelled",note:"已停止後續派工，保留現有成果。"};
+  if (cancel) {
+    const resumePhase = f.phase==="failed" ? "running" : f.phase;
+    change = {phase:"cancelled",resumePhase,note:"已停止後續派工，保留現有成果。"};
+  }
   else if (data.command==="retry" && f.phase==="failed") change = {phase:"running",note:""};
   else if (data.command==="verify" && f.phase==="verify" && data.proof) change = {phase:"running",note:""};
   else if (data.command==="verify" && f.phase==="ready" && f.unverified && data.proof) {
@@ -313,7 +412,7 @@ export async function controlFlow(data:z.infer<typeof controlSchema>):Promise<Re
   const updated = await advance(f,change,undefined,data.command==="verify"?data.proof:undefined);
   if (!updated && cancel) return controlFlow({...data, revision:f.revision});
   if (!updated) return conflict("進度已改變，請重新操作。");
-  if (cancel) jobs.get(f.taskId)?.abort();
+  if (cancel) controller?.abort();
   if (updated.phase==="running") schedule(updated);
   return Response.json(updated);
 }

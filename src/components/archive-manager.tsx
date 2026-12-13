@@ -5,28 +5,38 @@ import type { RoomSummary } from "@/lib/chat";
 import { Modal } from "./chat-dialogs";
 
 type Operation = "archiveRoom" | "restoreRoom" | "deleteArchive";
-export type RoomOperation = (action:Operation,room:RoomSummary) => Promise<void>;
+export type RoomOperation = (action:Operation,room:RoomSummary) => Promise<string|void>;
 
-export function RoomConfirmation({room,remove=false,close,apply}:{
-  room:RoomSummary; remove?:boolean; close:()=>void; apply:RoomOperation;
+export function RoomConfirmation({room,remove=false,beforeDelete=false,close,apply}:{
+  room:RoomSummary; remove?:boolean; beforeDelete?:boolean; close:()=>void; apply:RoomOperation;
 }) {
+  const [archived,setArchived]=useState<RoomSummary>();
+  const deleting=remove || !!archived;
   const [pending,setPending] = useState(false);
   const [error,setError] = useState("");
-  return <Modal title={remove ? "永久刪除此討論串？" : "封存此討論串？"} close={()=>{if(!pending) close();}}>
+  return <Modal key={deleting?"delete":"archive"} title={deleting ? "永久刪除此討論串？" : beforeDelete ? "刪除前先封存" : "封存此討論串？"} close={()=>{if(!pending) close();}}>
     <div className="room-confirm">
       <strong>{room.name}</strong>
       <small>{room._count.messages} 則訊息 · {room._count.tasks} 項關聯任務</small>
-      <p>{remove
-        ? "這個討論串和其中的所有訊息都會永久刪除，無法復原。看板任務與交付檔案會保留。"
+      <p>{deleting
+        ? "這個討論串、所有訊息、工作區快照及還原備份都會永久刪除，無法復原。看板任務、原始專案檔案與交付檔案會保留。"
+        : beforeDelete ? "系統會先封存此討論串，下一步再確認是否永久刪除。若在下一步取消，可到「封存管理」還原。"
         : "封存後將從日常清單移除，保留全部訊息。日後可在「封存管理」查看或還原。"}</p>
       {error && <div role="alert">{error}</div>}
       <footer>
         <button className="outline" disabled={pending} onClick={close}>取消</button>
-        <button className={remove ? "primary erase" : "primary"} disabled={pending} onClick={async()=>{
+        <button className={deleting ? "primary erase" : "primary"} disabled={pending} onClick={async()=>{
           setPending(true);
-          try { await apply(remove ? "deleteArchive" : "archiveRoom",room); close(); }
+          setError("");
+          try {
+            const updatedAt=await apply(deleting ? "deleteArchive" : "archiveRoom",archived ?? room);
+            if (beforeDelete && !deleting && updatedAt) {
+              setArchived({...room,updatedAt});
+              setPending(false);
+            } else close();
+          }
           catch (e) { setError((e as Error).message); setPending(false); }
-        }}>{pending ? "處理中…" : remove ? "永久刪除" : "確認封存"}</button>
+        }}>{pending ? "處理中…" : deleting ? "永久刪除" : beforeDelete ? "封存並繼續" : "確認封存"}</button>
       </footer>
     </div>
   </Modal>;
