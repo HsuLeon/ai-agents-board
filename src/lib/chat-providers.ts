@@ -8,6 +8,7 @@ import { isIPv4 } from "node:net";
 import { randomUUID } from "node:crypto";
 import { type Member, type Catalog, type Health, type Source } from "./chat";
 
+import {ollamaAnswer,type Progress} from "./reply-stream";
 import {policy} from "./agent-memory";
 import {info} from "./space-store";
 
@@ -178,7 +179,7 @@ export async function checkHealth(): Promise<Health> {
   return {codex, claude, ...connection};
 }
 
-export async function complete(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object) {
+export async function complete(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object, progress?:(event:Progress)=>void) {
   const {provider, model} = agent;
   if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new Error("模型名稱格式不正確。");
   if (provider === "ollama") {
@@ -188,6 +189,7 @@ export async function complete(agent: Member, prompt: string, signal: AbortSigna
     if (!model || !connection.models.includes(model)) {
       throw new Error("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
     }
+    if(access.purpose==="question")return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress);
     const response = await fetch(ollamaEndpoint(host, "chat"), {
       redirect: "error",
       method: "POST", headers: {"Content-Type": "application/json"},

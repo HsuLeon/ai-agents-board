@@ -16,6 +16,11 @@ import { createAgent, createTask, getAgent, listAgents } from "@/lib/db";
 import { roles, replyLabel, sourceLabel, sources, type Member } from "@/lib/chat";
 import { catalog, checkHealth, complete, SharingChanged, configureOllamaHost } from "@/lib/chat-providers";
 
+import type {Progress} from "@/lib/reply-stream";
+
+const processState=globalThis as typeof globalThis & {boardReplies?:Set<string>};
+const inFlight=processState.boardReplies??=new Set<string>();
+
 export const runtime = "nodejs";
 const id = z.string().min(1).max(100);
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -378,16 +383,42 @@ export async function POST(request: Request) {
     "回答前請核對實際權限。此處為單輪對話，任何建議流程都要明確標為建議。"
   ].filter(Boolean).join("\n");
   }
-  let body: string, model: string|undefined;
-  try {
-    ({body,model}=await complete(agent, prompt, request.signal,{roomId,purpose:"question",revision:sharing.revision}));
-  } catch (err) {
-    if(err instanceof SharingChanged)return fail(err.message,409);
-    return fail(err instanceof Error && /[\u4e00-\u9fff]/.test(err.message) ? err.message : "連線逾時或中斷，請重試。", 502);
+  // The same saved question can be retried from multiple browser tabs.
+  const key=JSON.stringify([roomId,messageId,agentId]);
+  if(inFlight.has(key))return fail("這則提問正在處理中，請勿重複送出。",409);
+  inFlight.add(key);
+  const controller=new AbortController();
+  const signal=AbortSignal.any([request.signal,controller.signal]);
+  const generate=async(progress?:(event:Progress)=>void)=>{
+    try{
+      const saved=await prisma.chatMessage.findUnique({where:{replyTo_agentId:{replyTo:messageId,agentId}}});
+      if(saved)return saved;
+      signal.throwIfAborted();
+      const {body,model}=await complete(agent,prompt,signal,{roomId,purpose:"question",revision:sharing.revision},undefined,progress);
+      signal.throwIfAborted();
+      if(!body)throw Error("沒有收到回覆，請重試。");
+      return await prisma.chatMessage.upsert({
+        where:{replyTo_agentId:{replyTo:messageId,agentId}},update:{},
+        create:{roomId,agentId,replyTo:messageId,author:agent.name,role:agent.roles[0],source:(question.source==="會中提問"?"會中回答 · ":"")+replyLabel(agent,model),body}
+      });
+    }finally{inFlight.delete(key);}
+  };
+  const explain=(e:unknown)=>e instanceof Error&&/[\u4e00-\u9fff]/.test(e.message)?e.message:"連線逾時或中斷，請重試。";
+  if(agent.provider==="ollama"&&request.headers.get("accept")==="application/x-ndjson"){
+    const encoder=new TextEncoder();
+    const stream=new ReadableStream({
+      start(out){
+        const send=(value:unknown)=>{
+          if(!signal.aborted)out.enqueue(encoder.encode(JSON.stringify(value)+"\n"));
+        };
+        send({stage:"waiting"});
+        void generate(send).then(reply=>send({reply}),err=>send({error:explain(err)}))
+          .finally(()=>{if(!controller.signal.aborted)out.close();});
+      },
+      cancel(){controller.abort();}
+    });
+    return new Response(stream,{headers:{"Content-Type":"application/x-ndjson; charset=utf-8","Cache-Control":"no-store, no-transform","X-Accel-Buffering":"no"}});
   }
-  if (!body || request.signal.aborted) return fail("沒有收到回覆，請重試。", 502);
-  return Response.json(await prisma.chatMessage.upsert({
-    where: {replyTo_agentId: {replyTo: messageId, agentId}}, update: {},
-    create: {roomId, agentId, replyTo: messageId, author: agent.name, role: agent.roles[0], source: (question.source==="會中提問"?"會中回答 · ":"")+replyLabel(agent,model), body}
-  }));
+  try{return Response.json(await generate());}
+  catch(err){return fail(explain(err),err instanceof SharingChanged?409:502);}
 }

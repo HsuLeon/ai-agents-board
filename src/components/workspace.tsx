@@ -1,5 +1,6 @@
 "use client";
 
+import {readAnswer,type Progress} from "@/lib/reply-stream";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -10,9 +11,10 @@ import { RoomConfirmation, type RoomOperation } from "./archive-manager";
 import type { ChooseRoom } from "./room-menu";
 import type { Discussion, Health, RoomSummary } from "@/lib/chat";
 
-export async function api<T>(action: string, data: object = {}, signal?: AbortSignal): Promise<T> {
-  const res = await fetch("/api/chat", {method: "POST", headers: {"Content-Type": "application/json", "X-Board-Chat": "1"},
+export async function api<T>(action: string, data: object = {}, signal?: AbortSignal, progress?:(event:Progress)=>void): Promise<T> {
+  const res = await fetch("/api/chat", {method: "POST", headers: {"Content-Type": "application/json", "X-Board-Chat": "1",Accept:progress?"application/x-ndjson":"application/json"},
     body: JSON.stringify({action, ...data}), signal});
+  if(progress&&res.ok&&res.headers.get("content-type")?.startsWith("application/x-ndjson"))return readAnswer<T>(res,progress);
   const result = await res.json().catch(() => null);
   if (!res.ok || !result) throw new Error(result?.error ?? "聊天室連線失敗，請重新整理。");
   return result;

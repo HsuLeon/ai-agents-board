@@ -61,6 +61,36 @@ try {
       assert.equal((await call(q)).id,answer.id);
     }
   }
+  if(dispatch){
+    const testRoom=(await call({action:"room",name:"串流測試"})).id;
+    const q=await call({...payload,roomId:testRoom,targets:[targets[0]],body:"STREAM-CHECK"});
+    const input={...reply,roomId:testRoom,messageId:q.id};
+    const stream=()=>fetch(base+"/api/chat",{method:"POST",headers:{"content-type":"application/json","x-board-chat":"1",origin:base,accept:"application/x-ndjson"},body:JSON.stringify(input)});
+    const {jsonLines,readAnswer}=await import("../src/lib/reply-stream.ts");
+    const first=await stream();
+    assert.match(first.headers.get("content-type"),/ndjson/);
+    const events=jsonLines(first.body);
+    assert.equal((await events.next()).value.stage,"waiting");
+    assert.deepEqual((await events.next()).value,{stage:"thinking"});
+    assert.equal((await events.next()).value.delta,"串流");
+    await call(input,409);
+    await events.return();
+    await wait(950);
+    assert.equal((await call({action:"load",roomId:testRoom})).messages.length,1);
+    const parts=[];
+    const result=await readAnswer(await stream(),event=>parts.push(event));
+    assert.equal(result.body,"串流完成");
+    assert.equal(parts.map(e=>e.delta).join(""),result.body);
+    assert.ok(!JSON.stringify(parts).includes("不公開"));
+    assert.equal((await call(input)).id,result.id);
+    const testState=await call({action:"load",roomId:testRoom});
+    assert.equal(testState.messages.length,2);
+    const updatedAt=testState.rooms.find(r=>r.id===testRoom).updatedAt;
+    await call({action:"archiveRoom",roomId:testRoom,updatedAt});
+    const archived=(await call({action:"load",roomId:testRoom})).archives.find(r=>r.id===testRoom);
+    await call({action:"deleteArchive",roomId:testRoom,confirmId:testRoom,updatedAt:archived.updatedAt});
+    console.log("Stream, cancellation, privacy, duplicate protection and retry passed");
+  }
   const task = await call({action:"task",roomId,title:"測試工作",goal:"測試說明",agentId:targets[1].id,role:"engineer",criteria:"可建立任務"});
   const state = await call({action:"load",roomId});
   assert.equal(state.tasks[0].id,task.id);

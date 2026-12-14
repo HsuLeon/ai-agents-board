@@ -150,6 +150,8 @@
 .message-tools {flex-wrap:wrap}
 .message-tools button:hover {color:var(--blue)}
 .thinking {color:var(--blue)}
+.thinking > div {min-width:0}
+.thinking .stream-preview {margin-top:8px;color:var(--ink, #223455);overflow-wrap:anywhere}
 .thinking svg {animation:turn 1.25s linear infinite}
 @keyframes turn {to {transform:rotate(360deg)}}
 .studio [role=alert] {display:flex;justify-content:space-between;align-items:center;color:#a92739;background:#fff0f1;border-radius:9px;padding:10px 12px;margin-bottom:10px}

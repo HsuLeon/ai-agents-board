@@ -85,6 +85,7 @@ export default function Studio() {
     const saved=preferences();
     configure(saved); selectMode(saved.mode);showMemory(false);setStarting(undefined);showMeeting(false);showSpace(undefined);
   },[roomId]);
+  const [partial,setPartial]=useState("");
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     setSlow(false);
@@ -130,6 +131,10 @@ export default function Studio() {
     const timer = setInterval(() => load(roomId).catch(e=>setError(e.message)),2000);
     return () => clearInterval(timer);
   }, [running,roomId,loading,meeting?.phase]);
+  useEffect(()=>{
+    const box=feed.current;
+    if(box&&partial&&box.scrollHeight-box.clientHeight-box.scrollTop<150)box.scrollTop=box.scrollHeight;
+  },[partial]);
   async function launchMeeting(data:object) {
     await api("openMeeting",{roomId,...data});
     showMeeting(false);setDraft("");setError("");
@@ -191,20 +196,26 @@ export default function Studio() {
       }
       for (const agent of retry ? [retry.agent] : recipients) {
         if (ctrl.signal.aborted) break;
-        setBusy(agent.name+" 正在思考");
+        setBusy(agent.name+" · 等待模型回應");
+        setPartial("");
         try {
-          const reply = await api<Message>("reply", {roomId, messageId:message.id, agentId:agent.id}, ctrl.signal);
+          const reply = await api<Message>("reply", {roomId, messageId:message.id, agentId:agent.id}, ctrl.signal,
+            agent.provider==="ollama"?event=>{
+              if(ctrl.signal.aborted)return;
+              setBusy(agent.name+" · "+({waiting:"等待模型回應",thinking:"思考中",writing:"生成回覆中"})[event.stage]);
+              if(event.delta)setPartial(text=>text+event.delta);
+            }:undefined);
           setBoard(b => b.messages.some(row=>row.id===reply.id)?b:({...b, messages:[...b.messages,reply]}));
         } catch(e) {
           if (!ctrl.signal.aborted) failures.push(agent.name+"："+(e as Error).message);
-        }
+        } finally {setPartial("");}
       }
     } catch(e) {if (!ctrl.signal.aborted) failures.push((e as Error).message);}
     finally {
       if (request.current!==ctrl) return;
       await load(roomId).catch(e => failures.push(e.message));
       request.current = null;
-      setBusy(""); setError(failures.join(" · "));
+      setBusy(""); setError(ctrl.signal.aborted?"已停止本次提問。未完成的回覆不會儲存。":failures.join(" · "));
     }
   }
   return <>
@@ -259,7 +270,10 @@ export default function Studio() {
           <summary>查看已核准的方案與表決紀錄</summary>
           <Decisions readOnly m={board.meeting} control={controlMeeting} approve={setStarting} busy/>
         </details>}
-        {busy && <div className="thinking"><LoaderCircle size={17}/>{busy}…{slow && " 首次載入模型可能需要幾分鐘。"}</div>}
+        {busy && <div className="thinking"><LoaderCircle size={17}/><div>
+          <span role="status">{busy}…{slow&&busy.endsWith("等待模型回應")&&" 載入模型或排隊可能需要幾分鐘。"}</span>
+          {partial&&<div className="human-text stream-preview">{partial}</div>}
+        </div></div>}
       </div>
       <div className="entry">
         {error && <div role="alert">{error}<button onClick={() => setError("")}><X size={16}/></button></div>}

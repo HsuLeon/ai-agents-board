@@ -26,6 +26,20 @@ global.fetch = async (url, init) => {
   if (String(url).endsWith(":11434/api/tags")) return Response.json({models:[{name:"test-model"}]});
   if (!String(url).endsWith(":11434/api/chat")) return originalFetch(url,init);
   const prompt = JSON.parse(init.body).messages[0].content;
+  if(JSON.parse(init.body).stream){
+    const text=prompt.startsWith("會中提問 · ")?prompt.split("\n")[0]+" 已回答":"串流完成";
+    const encoder=new TextEncoder();
+    return new Response(new ReadableStream({
+      async start(out){
+        const emit=part=>out.enqueue(encoder.encode(JSON.stringify(part)+"\n"));
+        emit({message:{thinking:"不公開的內容"},done:false});
+        emit({message:{content:text.slice(0,2)},done:false});
+        if(prompt.includes("STREAM-CHECK"))await new Promise(resolve=>setTimeout(resolve,800));
+        emit({message:{content:text.slice(2)},done:true});
+        out.close();
+      }
+    }),{headers:{"Content-Type":"application/x-ndjson"}});
+  }
   if(prompt.startsWith("會中提問 · "))return Response.json({message:{content:prompt.split("\n")[0]+" 已回答"}});
   if(prompt.startsWith("會前準備 · ")) {
     const {format}=JSON.parse(init.body);
