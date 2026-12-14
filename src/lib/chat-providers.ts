@@ -3,10 +3,72 @@ import { execFile, spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { mkdtemp, rmdir } from "node:fs/promises";
-import { available, type Member, type Catalog, type Health, type Source } from "./chat";
+import { mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { isIPv4 } from "node:net";
+import { randomUUID } from "node:crypto";
+import { type Member, type Catalog, type Health, type Source } from "./chat";
 
-const ollama = "http://127.0.0.1:11434/api/";
+import {policy} from "./agent-memory";
+import {info} from "./space-store";
+
+type Access={roomId:string} & ({purpose:"full"}|{purpose:"question"|"discussion";revision:number});
+export class SharingChanged extends Error {
+  constructor(){super("分享設定或工作區限制已變更，請重新確認。");}
+}
+
+// Check after CLI authentication, immediately before handing over the prompt.
+async function authorizeCloud(access:Access,signal:AbortSignal){
+  const [cfg,sharing]=await Promise.all([info(access.roomId),policy(access.roomId)]);
+  signal.throwIfAborted();
+  if(cfg.restricted||cfg.space?.local||sharing.mode==="local")throw new SharingChanged();
+  if(access.purpose==="full"){
+    if(sharing.mode!=="full")throw new SharingChanged();
+  }else if(sharing.revision!==access.revision||
+    (access.purpose==="discussion"&&sharing.mode==="selected"&&!sharing.rounds)){
+    throw new SharingChanged();
+  }
+}
+
+const defaultOllamaHost = "127.0.0.1";
+const ollamaConfig = join(process.cwd(), ".aab-ollama-host");
+
+function isOllamaHost(host: string) {
+  if (host === defaultOllamaHost) return true;
+  if (!isIPv4(host)) return false;
+  const [first, second] = host.split(".").map(Number);
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
+
+async function getOllamaHost() {
+  try {
+    const host = (await readFile(ollamaConfig, "utf8")).trim();
+    if (!isOllamaHost(host)) throw new Error("Ollama 主機設定無效。");
+    return host;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaultOllamaHost;
+    throw error;
+  }
+}
+
+function ollamaEndpoint(host: string, endpoint: "tags" | "chat") {
+  return "http://" + host + ":11434/api/" + endpoint;
+}
+
+export async function configureOllamaHost(input: string) {
+  const host = input.trim() || defaultOllamaHost;
+  if (!isOllamaHost(host)) throw new Error("請輸入區網 IPv4 位址，例如 192.168.1.50。本機請用 127.0.0.1。");
+  const connection = await installedModels(host);
+  if (!connection.ollamaReachable) throw new Error("無法連線到 " + host + ":11434，請確認 Ollama 已啟動且允許這台電腦連入。");
+  const temporary = ollamaConfig + "." + randomUUID();
+  try {
+    await writeFile(temporary, host + "\n", { flag: "wx" });
+    await rename(temporary, ollamaConfig);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  return connection;
+}
 const localClaude = join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude");
 
 function runtime(source: Exclude<Source, "ollama">) {
@@ -92,42 +154,56 @@ async function loggedIn(provider: "codex" | "claude") {
   }
 }
 
-async function installedModels(): Promise<string[]> {
+async function installedModels(host: string) {
+  const offline = { ollamaHost: host, ollamaReachable: false, models: [] as string[] };
   try {
-    const res = await fetch(ollama + "tags", {cache: "no-store", signal: AbortSignal.timeout(4000)});
+    const res = await fetch(ollamaEndpoint(host, "tags"), {
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4000)
+    });
+    if (!res.ok) return offline;
     const data = await res.json();
-    return data.models.filter((m: {remote_host?: string; name: string}) =>
-      !m.remote_host && !/cloud/i.test(m.name)).map((m: {name: string}) => m.name);
+    if (!Array.isArray(data?.models)) return offline;
+    const models = data.models.filter((m: {remote_host?: string; name: string}) =>
+      typeof m?.name === "string" && !m.remote_host && !/cloud/i.test(m.name)).map((m: {name: string}) => m.name);
+    return { ollamaHost: host, ollamaReachable: true, models };
   } catch {
-    return [];
+    return offline;
   }
 }
 
 export async function checkHealth(): Promise<Health> {
-  const [codex, claude, models] = await Promise.all([loggedIn("codex"), loggedIn("claude"), installedModels()]);
-  return {codex, claude, models};
+  const [codex, claude, connection] = await Promise.all([
+    loggedIn("codex"), loggedIn("claude"), getOllamaHost().then(installedModels)
+  ]);
+  return {codex, claude, ...connection};
 }
 
-export async function complete(agent: Member, prompt: string, signal: AbortSignal, format?:object) {
+export async function complete(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object) {
   const {provider, model} = agent;
   if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new Error("模型名稱格式不正確。");
   if (provider === "ollama") {
-    if (!model || !available(agent, {codex: false, claude: false, models: await installedModels()})) {
-      throw new Error("請啟動 Ollama 並選擇已安裝的本機模型。");
+    const host = await getOllamaHost();
+    const connection = await installedModels(host);
+    if (!connection.ollamaReachable) throw new Error("無法連線到 Ollama 主機 " + host + ":11434。");
+    if (!model || !connection.models.includes(model)) {
+      throw new Error("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
     }
-    const response = await fetch(ollama + "chat", {
+    const response = await fetch(ollamaEndpoint(host, "chat"), {
+      redirect: "error",
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({model, format, stream: false, messages: [{role: "user", content: prompt}]}),
       signal: AbortSignal.any([signal, AbortSignal.timeout(240000)])
     });
-    if (!response.ok) throw new Error("Ollama 無法產生回覆，請檢查模型和可用記憶體。");
+    if (!response.ok) throw new Error("Ollama 回傳 HTTP "+response.status+"，請檢查模型和可用記憶體。");
     const data=await response.json();
+    if(data.done_reason==="length")throw Error("Ollama 已達生成長度上限，回覆被截斷。");
     return {body:String(data.message?.content ?? "").trim(), model:data.model || model};
   }
   if (!await loggedIn(provider)) throw new Error(provider === "codex"
     ? "請執行 codex login，使用 ChatGPT 登入。" : "請執行 claude auth login，使用 Claude 訂閱登入。");
   const modelArgs = model ? ["--model", model] : [];
   if (provider === "claude") {
+    await authorizeCloud(access,signal);
     const {stdout} = await cli(provider, [...claudeFlags,"--output-format","json",...modelArgs], prompt, signal);
     const data=JSON.parse(stdout);
     if(data.is_error) throw Error("Claude 未完成回覆。");
@@ -135,6 +211,7 @@ export async function complete(agent: Member, prompt: string, signal: AbortSigna
   }
   const dir = await mkdtemp(join(tmpdir(), "board-chat-"));
   try {
+    await authorizeCloud(access,signal);
     const {stdout,stderr} = await cli("codex", ["exec", "--cd", dir, "--ignore-user-config",
       "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
       "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "hooks",

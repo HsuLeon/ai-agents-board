@@ -6,7 +6,7 @@ import { readerLabel,type Space } from "@/lib/space";
 import { Modal } from "./chat-dialogs";
 import { sourceLabel, type Member } from "@/lib/chat";
 import { roleLabels } from "@/lib/ui-text";
-import { stages, unanimous, votes, type Meeting, type Decision, type Settings } from "@/lib/meeting";
+import { cloudDiscussionCalls, cloudReads, estimateBudget, callBudget, stages, unanimous, votes, type Meeting, type Decision, type Settings } from "@/lib/meeting";
 
 export function StartMeeting({ready,settings,topic,start,close,space}:{
   space?:Space|null;
@@ -22,14 +22,22 @@ export function StartMeeting({ready,settings,topic,start,close,space}:{
   const [excluded,exclude]=useState<string[]>([]);
   const participants=ready.filter(a=>a.id===host || !excluded.includes(a.id))
     .sort((a,b)=>Number(b.id===host)-Number(a.id===host));
-  const first=(settings.min+1+(space?space.batches.length+1:0))*participants.length+3;
-  const [limit,changeLimit]=useState(settings.calls);
+  const cloudCount=participants.filter(a=>a.provider!=="ollama").length;
+  const estimate=estimateBudget(settings,participants.length,space?.batches.length??0,cloudCount,participants[0]?.provider!=="ollama");
+  const {first,reading}=estimate;
+  const [autoBudget,setAuto]=useState(settings.autoBudget);
+  const [fixedReading,setReadingLimit]=useState(settings.readingLimit);
+  const [fixedDiscussion,changeLimit]=useState(settings.calls);
+  const readingLimit=autoBudget?estimate.readingLimit:fixedReading;
+  const limit=autoBudget?estimate.calls:fixedDiscussion;
   const [manual,ask]=useState(settings.manual);
   const sources=[...new Set(participants.filter(a=>a.provider!=="ollama").map(sourceLabel))];
+  const limited=sources.length>0&&board.sharing?.mode!=="full";
+  const blocked=limited&&(board.sharing?.mode!=="selected"||!board.sharing.rounds);
   return <Modal title="發起團隊討論" close={waiting?()=>{}:close}>
     <form onSubmit={async e=>{
       e.preventDefault();wait(true);
-      try {await start({topic,version:space?.version,settings:{...settings,host,manual,calls:limit},participants:participants.map(a=>({id:a.id,source:sourceLabel(a)}))});}
+      try {await start({topic,version:space?.version,settings:{...settings,host,manual,autoBudget,readingLimit,calls:limit},participants:participants.map(a=>({id:a.id,source:sourceLabel(a)}))});}
       catch(e){setError((e as Error).message);wait(false);}
     }}>
       <div className="topic-review">{topic}</div>
@@ -51,28 +59,42 @@ export function StartMeeting({ready,settings,topic,start,close,space}:{
       <div className="board-tools">
         {space&&<>
           <strong>會前準備 · {space.files.length} 份檔案 · {space.batches.length} 批</strong>
-          <small>全員會先取得同一份快照，逐段閱讀並提交報告。{space.local?"只允許地端模型。":"快照原文會提供給所選模型，請先核對授權。"}</small>
+          <small>全員會先取得同一份快照，逐段閱讀並提交報告。{space.local?"只允許地端模型。":"只有完整分享允許雲端讀取原文。"}</small>
           <fieldset><label><input type="checkbox" checked={manual} onChange={e=>ask(e.target.checked)}/>全員就緒後，等我確認才開始討論</label></fieldset>
-          <label>本次呼叫上限<input type="number" min={5} max={5000} required value={limit} onChange={e=>changeLimit(Number(e.target.value))}/></label>
-          {limit<first&&<small>目前額度不足以完成整個流程，會保留進度並暫停。</small>}
+          <small>地端閱讀不限次數。{cloudCount>0&&<>預計雲端閱讀 {reading} 次（含就緒報告），重試也會扣雲端額度。</>}</small>
+          {readingLimit<reading&&<small>雲端閱讀額度可能不足，達上限時地端仍可續讀。</small>}
         </>}
+        <label><input type="checkbox" checked={autoBudget} onChange={e=>setAuto(e.target.checked)}/> 依參與人數、閱讀批次與輪數自動設定團隊上限</label>
+        {cloudCount>0&&<label>雲端閱讀呼叫上限<input disabled={autoBudget} type="number" min={1} max={5000} required value={readingLimit} onChange={e=>setReadingLimit(Number(e.target.value))}/></label>}
+        {cloudCount>0&&<label>雲端討論呼叫上限<input disabled={autoBudget} type="number" min={5} max={5000} required value={limit} onChange={e=>changeLimit(Number(e.target.value))}/></label>}
+        {cloudCount>0&&limit<first&&<small>雲端討論額度不足以完成首次表決與彙整，達上限後會暫停。</small>}
         <small>由一人主持。每位成員皆可跨角色提案、提出異議，並各自表決。</small>
         <strong>{settings.min} 至 {settings.max} 輪 · 目標 {settings.target} 個共識方案</strong>
-        <small>獨立提案 → 交叉評論 → 整理方案 → 分別表決。預計至少 {first} 次呼叫，上限 {limit} 次。達上限會暫停。</small>
-        <small>依勾選名單參與，文中的 @ 不會改變名單。{sources.length?"將分享需求、近期對話和各輪發言至 "+sources.join("、")+"，會使用訂閱額度。":"僅使用地端模型。"}核准前不執行開發工具。</small>
+        <small>獨立提案 → 交叉評論 → 整理方案 → 分別表決。地端討論不限呼叫次數，仍受輪數與共識條件限制。{cloudCount>0&&<>首次表決與彙整預計使用 {first} 次雲端呼叫，上限 {limit} 次。</>}</small>
+        {blocked&&<div role="alert">請先排除雲端成員，或在「成員記憶」授權雲端參與討論。</div>}
+        {limited&&space&&<small>若還沒有同版筆記和報告，請先用地端模型完成準備。</small>}
+        <small>依勾選名單參與，文中的 @ 不會改變名單。{sources.length?(limited?"將分享核准文字、需求及各輪發言至 ":"將分享需求、近期對話和各輪發言至 ")+sources.join("、")+"，會使用訂閱額度。":"僅使用地端模型。"}核准前不執行開發工具。</small>
       </div>
       {(!hosts.length||participants.length<2) && <div role="alert">至少需要一位專案經理與另一位已連線成員。</div>}
       {error && <div role="alert">{error}</div>}
       <footer><button type="button" className="outline" disabled={waiting} onClick={close}>取消</button>
-        <button className="primary" disabled={waiting||!!space&&unavailable.length>0&&!acknowledge||participants.length<2||!hosts.some(a=>a.id===host)}>{space?"開始會前準備":"開始討論"}</button></footer>
+        <button className="primary" disabled={waiting||blocked||!!space&&unavailable.length>0&&!acknowledge||participants.length<2||!hosts.some(a=>a.id===host)}>{space?"開始會前準備":"開始討論"}</button></footer>
     </form>
   </Modal>;
 }
 
-export function memberProgress(m:Meeting,id:string) {
+export function memberProgress(m:Meeting,id:string,space?:Space|null) {
   const i=m.participants.findIndex(a=>a.id===id);
   if(i<0) return "未參與本次討論";
-  if(m.stage==="prepare"&&m.prep)return readerLabel(m.prep.readers[i]);
+  if(m.stage==="prepare"&&m.prep){
+    const reader=m.prep.readers[i];
+    if(!space||space.version!==m.prep.version||reader.report||reader.error)return readerLabel(reader);
+    const total=space.batches.length;
+    const done=space.batches.filter(batch=>batch.every(n=>reader.notes[space.segments[n].key])).length;
+    if(reader.active?.length)return "閱讀中 · 第 "+(done+1)+"/"+total+" 批";
+    if(reader.active)return "整理報告中";
+    return "已讀 "+done+"/"+total+" 批 · "+(m.phase==="paused"?"暫停":done===total?"等待整理報告":"排隊中");
+  }
   if(m.phase==="decision") return "已表決";
   if(m.phase==="question") return "等待你補充";
   if(m.phase==="paused") return "討論暫停";
@@ -83,21 +105,25 @@ export function memberProgress(m:Meeting,id:string) {
 
 type Control=(command:string,text?:string)=>Promise<void>;
 export function MeetingBar({m,control,busy,review,space,reports}:{space?:Space|null;reports:()=>void;m:Meeting;control:Control;busy:boolean;review:()=>void}) {
-  const capped=m.calls>=m.settings.calls;
+  const budget=callBudget(m);
+  const capped=budget.capped;
+  const pendingReports=m.phase==="paused"&&m.stage==="prepare"&&space&&m.prep&&
+    m.prep.readers.every(r=>space.segments.every(p=>r.notes[p.key]))
+    ?m.prep.readers.filter(r=>!r.report).length:0;
   const running=m.phase==="running";
   return <section className="flow-panel meeting-bar" aria-label="團隊討論進度">
     <div className="flow-actions">
       <Users size={16}/><b role="status">{m.phase==="prepared"?"等待確認":running&&m.stage==="prepare"?"會前準備中":running?m.participants[m.cursor].name+" · "+stages[m.stage]+"中":
-        m.phase==="paused"?"討論暫停":m.phase==="question"?"等待你補充":"等待你決策"}</b>
-      <span>{m.round?"第 "+m.round+" / "+m.settings.max+" 輪":m.stage==="prepare"?"共同閱讀":"需求釐清"} · 呼叫 {m.calls}/{m.settings.calls}</span>
+        m.phase==="paused"?"討論暫停":m.phase==="question"?"請按「補充需求」回答主持人":"等待你決策"}</b>
+      <span>{m.round?"第 "+m.round+" / "+m.settings.max+" 輪":m.stage==="prepare"?"共同閱讀":"需求釐清"} {m.prep&&<>· 地端閱讀 {m.localReadingCalls} 次（不限）· 雲端閱讀 {cloudReads(m)}/{m.settings.readingLimit} </>}· 地端討論 {m.localCalls} 次（不限）· 雲端討論 {cloudDiscussionCalls(m)}/{m.settings.calls}</span>
       {m.phase==="prepared"&&<button disabled={busy} onClick={()=>{
         if(m.prep?.changed) {if(confirm("確認使用已讀取的舊快照繼續？"))control("keepVersion");}
         else control("beginDiscussion");
       }}>{m.prep?.changed?"沿用舊快照":"開始討論"}</button>}
       {m.phase==="question" && <button disabled={busy} onClick={()=>control("proceed")}>依現有資訊提案</button>}
       {running && <button disabled={busy} onClick={()=>control("pause")}><Pause size={13}/>暫停</button>}
-      {m.phase==="paused" && (!capped || m.calls<5000) &&
-        <button disabled={busy} onClick={()=>control(capped?"extend":"resume")}><Play size={13}/>{capped?"增加 "+Math.min(5000-m.calls,10)+" 次並繼續":"繼續討論"}</button>}
+      {m.phase==="paused" && (!capped || budget.limit<5000) &&
+        <button disabled={busy} onClick={()=>control(capped?"extend":"resume")}><Play size={13}/>{capped?"增加"+budget.label+"額度 "+Math.min(5000-budget.limit,10)+" 次並繼續":pendingReports?"重試 "+pendingReports+" 份報告並繼續":"繼續討論"}</button>}
       {m.phase==="decision" && <button onClick={review}>查看方案</button>}
       <button className="stop-flow" disabled={busy} onClick={()=>{if(confirm("結束討論並保留紀錄？不會派工。")) control("cancel");}}><X size={14}/>結束討論</button>
     </div>
@@ -147,7 +173,7 @@ export function Decisions({m,approve,control,busy,readOnly=false}:{
       {(!readOnly||notes) && <label>決策補充<textarea readOnly={readOnly} rows={2} maxLength={1500} value={notes} onChange={e=>write(e.target.value)} placeholder="例如先完成原型，量測啟動速度。"/></label>}
       {!readOnly && disputed && <label className="override"><input type="checkbox" required checked={override} onChange={e=>agree(e.target.checked)}/>我已閱讀異議，決定採用未達共識的方案。</label>}
       {!readOnly && <footer>
-        {m.round<8 && m.calls<m.settings.calls && <button className="outline" type="button" disabled={busy} onClick={()=>control("continue")}>再討論一輪</button>}
+        {m.round<8 && <button className="outline" type="button" disabled={busy} onClick={()=>control("continue")}>再討論一輪</button>}
         <button className="primary" disabled={busy||primary<0||disputed&&!override||backup>=0&&!trigger.trim()}><Check size={16}/>下一步，確認派工</button>
       </footer>}
     </form>

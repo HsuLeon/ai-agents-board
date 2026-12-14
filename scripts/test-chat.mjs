@@ -11,6 +11,7 @@ writeFileSync(db, "", { flag:"wx" });
 const env = {...process.env, DATABASE_URL: "file:"+db.replaceAll("\\","/"), AAB_LOCAL_CHAT: "1", AAB_DELIVERIES:join(db,"..","deliveries")};
 execFileSync(process.execPath, ["node_modules/prisma/build/index.js","db","push","--skip-generate"], {env});
 const dispatch = process.argv.includes("--dispatch");
+if(dispatch)env.AAB_CLAUDE_BIN="aab-test-claude-stub";
 const app = spawn(process.execPath, [...(dispatch ? ["--require","./scripts/dispatch-fixture.cjs"] : []), "node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3318"],
   {env, stdio: ["ignore","pipe","inherit"], windowsHide:true});
 const base = "http://127.0.0.1:3318";

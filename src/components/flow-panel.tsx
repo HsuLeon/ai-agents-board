@@ -7,8 +7,8 @@ import { sourceLabel, type Member } from "@/lib/chat";
 import { roleLabels as roles } from "@/lib/ui-text";
 import { recipes, missingTools, type Recipe, type FlowRole, flowLabel, rosterFor, steps, type Flow, type FlowResumePlan } from "@/lib/dispatch";
 
-export function StartFlow({ready, draft, close, start, roomId, decision, title, repairs, host}: {
-  roomId?:string; decision?:Decision; title?:string; repairs:number; host?:string;
+export function StartFlow({ready, draft, close, start, roomId, cloudAllowed, decision, title, repairs, host}: {
+  roomId?:string; cloudAllowed:boolean; decision?:Decision; title?:string; repairs:number; host?:string;
   ready:Member[]; draft:string; close:()=>void; start:(body:object)=>Promise<void>;
 }) {
   const [key] = useState(() => crypto.randomUUID());
@@ -19,6 +19,10 @@ export function StartFlow({ready, draft, close, start, roomId, decision, title, 
   const [builder,setBuilder]=useState<"engineer"|"reviewer">("engineer");
   const [people,setPeople]=useState<Partial<Record<FlowRole,string>>>({pm:host});
   const selected=(role:FlowRole)=>ready.find(a=>a.id===(people[role]??roster?.[role].id));
+  const cloudBlocked=!cloudAllowed&&steps.some(({role})=>{
+    const member=selected(role);
+    return member&&member.provider!=="ollama";
+  });
   const gaps=recipe ? steps.slice(0,4).flatMap(({role})=>{
     const m=selected(role);
     const missing=m ? missingTools(m,{recipe,builder},role) : [];
@@ -65,10 +69,11 @@ export function StartFlow({ready, draft, close, start, roomId, decision, title, 
       </div> : <>
       <fieldset><label><input type="checkbox" name="proof"/>審查後暫停，等我提供實測結果再交給測試人員</label></fieldset>
       <small>{roomId?"":"另開討論並建立看板任務。"}成員會依序收到需求與前面成果，最後由專案經理彙整。最多自動退回修正 {repairs} 次，會使用各自的方案額度。網站不會執行產出的程式。</small></> }
+      {cloudBlocked&&<div role="alert">{roomId?"雲端派工需在「成員記憶」開啟完整分享，或改選地端成員。":"新討論串預設未授權雲端派工。請改選地端成員，或先建立討論串，在「成員記憶」開啟完整分享後，以「開發執行」送出需求。"}</div>}
       {(!roster || !selected("pm")) && <div role="alert">請先確認專案經理、工程師、審查與測試角色都有可用成員。</div>}
       {error && <div role="alert">{error}</div>}
       <footer><button type="button" className="outline" onClick={close} disabled={submitting}>取消</button>
-        <button className="primary" disabled={!roster || !selected("pm") || submitting || !!gaps.length}><Play size={15}/>{submitting ? "建立中…" : decision?"核准方案並開始派工":roomId?"確認派工":"從零啟動"}</button></footer>
+        <button className="primary" disabled={cloudBlocked || !roster || !selected("pm") || submitting || !!gaps.length}><Play size={15}/>{submitting ? "建立中…" : decision?"核准方案並開始派工":roomId?"確認派工":"從零啟動"}</button></footer>
     </form>
   </Modal>;
 }

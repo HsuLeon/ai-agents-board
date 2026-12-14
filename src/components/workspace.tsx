@@ -97,6 +97,11 @@ function useWorkspaceState() {
     catch(e) {setError((e as Error).message); setLoading(false);}
   }
   async function save(data: Record<string, unknown>) {
+    if (data.action === "configureOllama") {
+      const connection = await api<Pick<Health,"models"|"ollamaHost"|"ollamaReachable">>("configureOllama", data);
+      setHealth(previous => ({...previous, ...connection}));
+      return;
+    }
     const result = await api<{id:string}>(String(data.action), {roomId, ...data});
     if (data.action === "room") await changeRoom(result.id);
     else await load(roomId);

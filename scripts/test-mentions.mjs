@@ -15,6 +15,14 @@ test("mention order, deduplication, and no sticky selection", () => {
   assert.deepEqual(names("下一則訊息"), ["Mia"]);
   assert.deepEqual(names("@Kai請實作，@Luna請驗收"), ["Kai","Luna"]);
 });
+test("meeting questions use the selected host unless explicitly addressed",()=>{
+  const ask=(text,ready=members)=>routeDraft(text,members,ready,members[3].id);
+  assert.deepEqual(ask("請解釋").recipients,[members[3]]);
+  assert.deepEqual(ask("@Mia 我看不懂").recipients,[members[1]]);
+  assert.deepEqual(ask("@Kai @Alex").recipients,[members[0],members[2]]);
+  assert.equal(ask("@Alex",members.slice(0,2)).recipients.length,0);
+  assert.equal(ask("請解釋",members.slice(0,2)).recipients.length,0);
+});
 test("@all includes only available members, each once", () => {
   assert.deepEqual(names("@Alex @ALL @Kai",members.slice(0,3)), ["Alex","Kai","Mia"]);
   assert.deepEqual(names("@all 請回報",members.slice(0,2)), ["Kai","Mia"]);

@@ -32,7 +32,7 @@ export function mentionQuery(value: string, cursor: number) {
   return {start, end: cursor, query: query.toLowerCase()};
 }
 
-export function routeDraft(value: string, members: Member[], ready: Member[]) {
+export function routeDraft(value: string, members: Member[], ready: Member[], hostId?:string) {
   const recipients: Member[] = [];
   const offsets = mentionOffsets(value);
   const names = [...members.map(m => m.name), "all"].sort((a,b) => b.length - a.length);
@@ -57,7 +57,8 @@ export function routeDraft(value: string, members: Member[], ready: Member[]) {
     add(agent);
   }
   if (!offsets.length) {
-    const pm = ready.find(m => m.roles.includes("pm"));
+    const pm = ready.find(m => hostId ? m.id===hostId : m.roles.includes("pm"));
+    if (!pm && hostId) return fail("主持人目前無法回覆，請用 @ 指定其他與會成員。");
     if (!pm) return fail("目前沒有可用的 PM，請用 @ 指定成員。");
     add(pm);
   }

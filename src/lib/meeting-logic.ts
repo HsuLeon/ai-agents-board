@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { stages, votes, formatPlan, outcome, unanimous, type Meeting, type Participant, type Statement } from "./meeting";
+import { isLocalParticipant, cloudDiscussionCalls, stages, votes, formatPlan, outcome, unanimous, type Meeting, type Participant, type Statement } from "./meeting";
 import { roleLabels } from "./ui-text";
 
 const sentence=z.string().trim().min(1).max(900);
@@ -100,8 +100,9 @@ export function applyAnswer(m:Meeting,actor:Participant,answer:string):string {
       if(++m.cursor===m.participants.length) {
         m.cursor=0;
         const agreed=m.plans.filter((_,i)=>unanimous(m,i)).length;
-        const need=m.participants.length*2+2;
-        if(agreed<m.settings.target && m.round<m.settings.max && m.calls+need<=m.settings.calls) nextRound(m);
+        // Each participant revises and votes. The host proposes options and summarizes.
+        const need=2*m.participants.filter(p=>!isLocalParticipant(p)).length+2*Number(!isLocalParticipant(m.participants[0]));
+        if(agreed<m.settings.target && m.round<m.settings.max && cloudDiscussionCalls(m)+need<=m.settings.calls) nextRound(m);
         else m.stage="summary";
       }
       return report;

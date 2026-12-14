@@ -7,7 +7,7 @@ export const roles: Record<AgentRole, string> = {
 };
 export type Member = Pick<Agent, "id" | "name" | "model" | "roles" | "notes" | "status" | "capabilities"> & { provider: Source };
 export type Catalog = { defaultModel?:string; options:{value:string; label:string}[] };
-export type Health = { codex: boolean; claude: boolean; models: string[] };
+export type Health = { codex: boolean; claude: boolean; models: string[]; ollamaHost?: string; ollamaReachable?: boolean };
 export type Message = {
   id: number; agentId: string | null; author: string; source: string | null;
   role: AgentRole | null; body: string; createdAt: string; targets: string; replyTo: number | null;
@@ -19,6 +19,7 @@ export type RoomSummary = {
   _count: {messages: number; tasks: number};
 };
 export type Discussion = {
+  sharing?:import("./agent-memory").Policy;
   meeting?: import("./meeting").Meeting | null;
   workspace?: import("./space-store").SpaceInfo;
   flow?: import("./dispatch").Flow | null;

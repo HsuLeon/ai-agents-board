@@ -2,21 +2,21 @@ import { z } from "zod";
 import type { Member } from "./chat";
 import { toolsFor } from "./dispatch";
 
-export const depths={quick:"快速調查",standard:"標準調查",deep:"深度調查",full:"全面調查"};
+export const depths={focus:"重點掃描（大型專案）",quick:"快速調查",standard:"標準調查",deep:"深度調查",full:"全面調查"};
 export const scopeSchema=z.object({
   roots:z.array(z.object({
     path:z.string().trim().min(1).max(500),write:z.boolean(),local:z.boolean()
   })).min(1).max(12),
-  depth:z.enum(["quick","standard","deep","full"]),
+  depth:z.enum(["focus","quick","standard","deep","full"]),
   keywords:z.string().trim().max(240),
   exclude:z.array(z.string().max(600)).max(3000)
 });
 export type Scope=z.infer<typeof scopeSchema>;
-export type SourceFile={name:string;root:number;relative:string;hash:string;lines:number;size:number;editable:boolean};
+export type SourceFile={name:string;root:number;relative:string;firstLine?:number;hash:string;lines:number;size:number;editable:boolean};
 export type Segment={file:number;from:number;to:number;key:string;start:number;end:number};
 export type Space={
   version:string; scope:Scope; local:boolean; created:number; files:SourceFile[];
-  omitted:string[]; errors:string[]; segments:Segment[]; batches:number[][];
+  skipped?:number; omitted:string[]; errors:string[]; segments:Segment[]; batches:number[][];
 };
 export type Reader={
   notes:Record<string,string>; report?:string; error?:string; attempts:number;

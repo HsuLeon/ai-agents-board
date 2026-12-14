@@ -1,16 +1,42 @@
+// Capture only the synthetic CLI used by the isolated test database.
+const cp=require("node:child_process");
+const originalExec=cp.execFile;
+cp.execFile=function(file,args,options,cb){
+  if(file!=="aab-test-claude-stub")return originalExec.apply(this,arguments);
+  const stdin=new (require("node:stream").PassThrough)();
+  let input="";
+  stdin.on("data",chunk=>input+=chunk);
+  stdin.on("end",async()=>{
+    if(args[0]==="auth")await new Promise(resolve=>setTimeout(resolve,500));
+    if(input.startsWith("會前準備 · 閱讀分段"))input=JSON.stringify(Object.fromEntries(JSON.parse(input.split("\n").at(-2)).map(x=>[x.id,"模擬閱讀"])));
+    if(input.startsWith("會前準備 · 就緒報告"))input=JSON.stringify({summary:"摘要",findings:"具體發現",questions:"",ready:true});
+    if(input.startsWith("團隊討論 · "))input=input.startsWith("團隊討論 · 獨立表決")
+      ?JSON.stringify([1,2].map(option=>({option,vote:"yes",reason:"充分"}))):"模擬討論";
+    cb(null,JSON.stringify(args[0]==="auth"?
+    {loggedIn:true,authMethod:"claude.ai",apiProvider:"firstParty"}:{result:input}),"");
+  });
+  return {stdin};
+};
+require("node:module").syncBuiltinESMExports();
 // Used only by the isolated Next process spawned for --dispatch.
 const originalFetch = global.fetch;
 let fail = true;
+let retryReport=true;
 global.fetch = async (url, init) => {
-  if (String(url)==="http://127.0.0.1:11434/api/tags") return Response.json({models:[{name:"test-model"}]});
-  if (String(url)!=="http://127.0.0.1:11434/api/chat") return originalFetch(url,init);
+  if (String(url).endsWith(":11434/api/tags")) return Response.json({models:[{name:"test-model"}]});
+  if (!String(url).endsWith(":11434/api/chat")) return originalFetch(url,init);
   const prompt = JSON.parse(init.body).messages[0].content;
+  if(prompt.startsWith("會中提問 · "))return Response.json({message:{content:prompt.split("\n")[0]+" 已回答"}});
   if(prompt.startsWith("會前準備 · ")) {
     const {format}=JSON.parse(init.body);
     if(prompt.includes("delayed-reader"))await new Promise(resolve=>setTimeout(resolve,350));
     if(prompt.includes("reader-failure")&&prompt.includes("你是 ENGINEER"))return Response.json({message:{content:"{}"}});
     const report=prompt.startsWith("會前準備 · 就緒報告");
-    const data=report?{summary:"理解來源",findings:"已檢查程式與文件",questions:"目前無",ready:true}:
+    if(report&&prompt.includes("report-retry")&&prompt.includes("你是 ENGINEER")&&retryReport){
+      retryReport=false;
+      return Response.json({message:{content:'{"summary":"摘要","questions":"","ready":true}'}});
+    }
+    const data=report?{summary:"理解來源",findings:prompt.includes("report-retry")?"已檢查程式與文件".repeat(110):"已檢查程式與文件",questions:"目前無",ready:true}:
       Object.fromEntries(format.required.map(k=>[k,"完成分段 "+k]));
     return Response.json({message:{content:JSON.stringify(data)}});
   }

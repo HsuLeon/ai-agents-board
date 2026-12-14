@@ -83,7 +83,16 @@ model ProjectWorkspace {
   changes    String   @default("[]")
 }
 
+model RoomMemory {
+  roomId String
+  slot String
+  content String
+  room ChatRoom @relation(fields:[roomId], references:[id], onDelete:Cascade)
+  @@id([roomId,slot])
+}
+
 model ChatRoom {
+  memories RoomMemory[]
   workspace  ProjectWorkspace?
   discussion TeamDiscussion?
   id        String        @id @default(cuid())

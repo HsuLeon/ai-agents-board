@@ -42,3 +42,11 @@
  .studio dialog .space-body .pair {grid-template-columns:1fr}
  .studio .space-tabs button {padding:5px}
 }
+
+.memory-panel .memory-list {max-height:29vh;overflow:auto;font-size:13px}
+.memory-list details {padding:8px 3px;border-bottom:1px solid #e2e9fa}
+.memory-list summary {cursor:pointer;color:#254a84}
+.memory-list p {white-space:pre-wrap;line-height:1.65}
+.studio .memory-panel label {display:block}
+.studio .memory-panel :is(select,textarea) {margin-top:6px;width:100%}
+.memory-panel .space-actions {position:sticky;bottom:0;background:white;padding:10px 0}

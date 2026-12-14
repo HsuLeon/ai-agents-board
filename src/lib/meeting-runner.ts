@@ -1,3 +1,4 @@
+import {ensureMemory,policy,remember,recall,personalContext} from "./agent-memory";
 import { after } from "next/server";
 import { prepare, prepareStep, inspectVersion } from "./preparation";
 import { info, restrictRoom, ensureSpaceTable } from "./space-store";
@@ -9,7 +10,7 @@ import { getAgent } from "./db";
 import { complete } from "./chat-providers";
 import { sourceLabel, replyLabel, type Member } from "./chat";
 import { archivePrefix } from "./dispatch";
-import { activeMeeting, outcome, settingsSchema, stages, type Meeting, type Participant } from "./meeting";
+import { isLocalParticipant, estimateBudget, callBudget, defaults, activeMeeting, outcome, settingsSchema, stages, type Meeting, type Participant } from "./meeting";
 import { agenda, applyAnswer, localFormat, nextRound } from "./meeting-logic";
 
 const id=z.string().min(1).max(100);
@@ -38,11 +39,53 @@ export async function ensureMeetingTable() {
   )`.catch(e=>{initialized=undefined;throw e;});
   await initialized;
   await ensureSpaceTable();
+  await ensureMemory();
 }
 
+const legacyRows=new WeakMap<Meeting,string>();
 export async function readMeeting(roomId:string,db:Prisma.TransactionClient=prisma) {
   const row=await db.teamDiscussion.findUnique({where:{roomId}});
-  return row?JSON.parse(row.content) as Meeting:null;
+  if(!row)return null;
+  const m=JSON.parse(row.content) as Meeting;
+  if(m.readingCalls!==undefined){
+    if(m.localCalls===undefined){
+      legacyRows.set(m,row.content);
+      m.localCalls=m.participants.every(isLocalParticipant)?m.calls:0;
+    }
+    if(m.localReadingCalls===undefined){
+      legacyRows.set(m,row.content);
+      // Old mixed sessions lack per-call attribution. Keep their existing budget usage.
+      m.localReadingCalls=m.participants.every(isLocalParticipant)?m.readingCalls:0;
+    }
+    return m;
+  }
+  // Older sessions only tracked a total. Count completed batches and confirmed
+  // preparation failures. Leave unclassified calls on the discussion budget.
+  let reading=0;
+  if(m.prep){
+    const {space}=await info(roomId,db);
+    if(space?.version===m.prep.version){
+      for(const r of m.prep.readers){
+        reading+=space.batches.filter(batch=>batch.every(n=>r.notes[space.segments[n].key])).length;
+        reading+=Number(!!r.report)+Number(!!r.active);
+      }
+      const logs=await db.chatMessage.findMany({where:{roomId,author:"系統",source:"討論紀錄"},
+        orderBy:{id:"desc"},select:{body:true}});
+      for(const {body} of logs){
+        if(/^(開始團隊討論 · |會前準備 · \d+ 份檔案 · 版本 )/.test(body))break;
+        if(/^.+ · 準備失敗 \d+ 次 · /.test(body))reading++;
+      }
+    }
+  }
+  m.readingCalls=Math.min(reading,m.calls);
+  m.calls-=m.readingCalls;
+  m.localCalls=m.participants.every(isLocalParticipant)?m.calls:0;
+  m.localReadingCalls=m.participants.every(isLocalParticipant)?m.readingCalls:0;
+  m.settings.autoBudget=false;
+  m.settings.readingLimit=defaults.readingLimit;
+  // Preserve the exact stored JSON for the revision guard until the first save.
+  legacyRows.set(m,row.content);
+  return m;
 }
 
 type RecordLine={body:string; actor?:Participant; source?:string; human?:boolean};
@@ -59,10 +102,11 @@ export async function persist(tx:Prisma.TransactionClient,prev:Meeting,next:Meet
   next.revision=prev.revision+1;
   next.since=Date.now();
   const changed=await tx.teamDiscussion.updateMany({
-    where:{roomId:prev.roomId,revision:prev.revision,content:JSON.stringify(prev)},
+    where:{roomId:prev.roomId,revision:prev.revision,content:legacyRows.get(prev)??JSON.stringify(prev)},
     data:{revision:next.revision,content:JSON.stringify(next)}
   });
   if(!changed.count) return null;
+  if(next.prep&&next.prep!==prev.prep)await remember(tx,next,prev);
   for(const line of lines) await record(tx,prev.roomId,line);
   return next;
 }
@@ -89,14 +133,22 @@ export async function openMeeting(data:z.infer<typeof openSchema>,team:Member[])
   if(space?.version!==data.version)return conflict("工作區已更新，請重新確認閱讀範圍。");
   if(space && (space.errors.length||!space.files.length))return conflict("請先處理工作區讀取錯誤。");
   if(space && await inspectVersion(space))return conflict("資料已變更或無法讀取，請先到專案工作區重新掃描。");
+  const sharing=await policy(roomId);
   const participants:Participant[]=[];
   for(const p of data.participants) {
     const member=team.find(a=>a.id===p.id && a.status==="active" && sourceLabel(a)===p.source);
     if(!member || participants.some(a=>a.id===p.id)) return conflict("成員重複或設定已變更，請重新整理。");
     if((restricted||space?.local) && member.provider!=="ollama")return conflict("此討論串限制地端模型，請移除雲端成員。");
+    if(member.provider!=="ollama"&&(sharing.mode==="local"||sharing.mode==="selected"&&!sharing.rounds))
+      return conflict("請在「成員記憶」授權分享討論內容，或只使用地端成員。");
     if(space && !canRead(member))return conflict(member.name+" 未授權讀取專案資料。");
     if(!participants.length && (!member.roles.includes("pm") || settings.host && settings.host!==member.id)) return conflict("請選擇專案經理主持。");
     participants.push({...p,name:member.name,roles:member.roles,role:participants.length?member.roles[0]:"pm"});
+  }
+  if(settings.autoBudget){
+    const estimate=estimateBudget(settings,participants.length,space?.batches.length??0,participants.filter(p=>!isLocalParticipant(p)).length,!isLocalParticipant(participants[0]));
+    settings.calls=estimate.calls;
+    settings.readingLimit=estimate.readingLimit;
   }
   const result=await prisma.$transaction(async tx=>{
     const room=await tx.chatRoom.findUnique({where:{id:roomId}});
@@ -111,13 +163,24 @@ export async function openMeeting(data:z.infer<typeof openSchema>,team:Member[])
     const recent=await tx.chatMessage.findMany({where:{roomId},orderBy:{id:"desc"},take:16,select:{author:true,body:true}});
     const m:Meeting={id:crypto.randomUUID(),roomId,revision:(old?.revision??0)+1,settings,participants,
       context:recent.reverse().map(r=>r.author+"　"+r.body.slice(0,1500)).join("\n").slice(-6000),
-      topic,brief:"",round:0,cursor:0,stage:"clarify",phase:"running",note:"",calls:0,since:Date.now(),
+      topic,brief:"",round:0,cursor:0,stage:"clarify",phase:"running",note:"",calls:0,localCalls:0,readingCalls:0,localReadingCalls:0,since:Date.now(),
       previous:[],current:[],plans:[],ballots:[]};
-    if(space){m.stage="prepare";m.prep=prepare(m,space);}
+    if(old?.prep)await remember(tx,old);
+    if(space){
+      m.stage="prepare";m.prep=prepare(m,space);
+      for(const [i,p] of participants.entries()){
+        const saved=await recall(roomId,p.id,tx);
+        if(saved?.version===space.version){
+          const reader=m.prep.readers[i];
+          reader.notes=saved.notes;
+          if(saved.topic===topic&&saved.report)reader.report=saved.report;
+        }
+      }
+    }
     const row={revision:m.revision,content:JSON.stringify(m)};
     await tx.teamDiscussion.upsert({where:{roomId},create:{roomId,...row},update:row});
     await record(tx,roomId,{body:topic,human:true});
-    await record(tx,roomId,{body:(space?"會前準備 · "+space.files.length+" 份檔案 · 版本 "+space.version.slice(0,12)+" · ":"開始團隊討論 · ")+participants.map(p=>p.name).join("、")+" · 最多 "+settings.max+" 輪、"+settings.calls+" 次呼叫。尚未授權開發。"});
+    await record(tx,roomId,{body:(space?"會前準備 · "+space.files.length+" 份檔案 · 版本 "+space.version.slice(0,12)+" · ":"開始團隊討論 · ")+participants.map(p=>p.name).join("、")+" · 最多 "+settings.max+" 輪，雲端討論上限 "+settings.calls+" 次，地端閱讀與討論不限呼叫次數，雲端閱讀上限 "+settings.readingLimit+" 次。尚未授權開發。"});
     return m;
   });
   if(!result) return conflict("討論串已封存，或尚有未結束的討論、派工或待核准的修改。");
@@ -131,21 +194,29 @@ async function step(m:Meeting,signal:AbortSignal) {
   if(m.prep){
     if(!space || !readyBarrier(space,m.prep,m.participants.length))return pause(m,"準備紀錄不完整，討論已暫停。");
   }
-  if(m.calls>=m.settings.calls) return pause(m,"已達模型呼叫上限，請決定是否增加額度。");
+  if(callBudget(m).capped) return pause(m,"輪到 "+m.participants[m.cursor].name+" 發言，雲端討論額度已用完。請增加額度或改用地端模型。");
   const actor=m.participants[m.cursor];
   const member=await getAgent(actor.id);
   if(!member || member.status!=="active" || !member.roles.includes(actor.role) || member.name!==actor.name ||
     !["codex","claude","ollama"].includes(member.provider) || sourceLabel(member as Member)!==actor.source)
-    return pause(m,actor.name+" 的設定已變更，請還原後繼續，或結束後重新選擇成員。");
+    return pause(m,actor.name+" 的設定已變更，請到「成員記憶」確認模型交接。");
   if((restricted||space?.local) && member.provider!=="ollama")
     return pause(m,actor.name+" 不符合此討論串的地端限制。");
   if(m.prep && !canRead(member as Member))return pause(m,actor.name+" 的讀取授權已關閉。");
+  const sharing=await policy(m.roomId);
+  const limited=member.provider!=="ollama"&&sharing.mode!=="full";
+  if(limited&&(sharing.mode==="local"||!sharing.rounds))
+    return pause(m,"雲端討論未授權。請在「成員記憶」設定分享範圍，或改用地端模型。");
   if(signal.aborted) return null;
-  const claimed=await save(m,{...m,calls:m.calls+1});
+  const claimed=await save(m,{...m,calls:m.calls+1,localCalls:m.localCalls+Number(member.provider==="ollama")});
   if(!claimed || signal.aborted) return null;
   try {
     const agent=member as Member;
-    const {body,model}=await complete(agent,agenda(claimed,[member.notes,claimed.prep?"我的會前筆記（僅供參考）"+Object.values(claimed.prep.readers[m.cursor].notes).join("\n").slice(0,7000):""].filter(Boolean).join("\n")),signal,localFormat(claimed));
+    const memory=await personalContext(m.roomId,agent,sharing,space?.version,false);
+    const notes=[limited?"":member.notes,memory?"個人記憶（僅供參考）"+memory:"",
+      !limited&&claimed.prep?"我的會前筆記（僅供參考）"+Object.values(claimed.prep.readers[m.cursor].notes).join("\n").slice(0,7000):""].filter(Boolean).join("\n");
+    const view=limited?{...claimed,prep:undefined,context:""}:claimed;
+    const {body,model}=await complete(agent,agenda(view,notes),signal,{roomId:m.roomId,purpose:"discussion",revision:sharing.revision},localFormat(claimed));
     if(signal.aborted) return null;
     const next=structuredClone(claimed);
     const output=applyAnswer(next,actor,body.slice(0,12000));
@@ -179,6 +250,7 @@ export async function controlMeeting(data:z.infer<typeof meetingSchema>):Promise
   const prev=await readMeeting(data.roomId);
   if(!activeMeeting(prev) || prev.id!==data.id) return conflict("這次討論已結束。");
   if(prev.revision!==data.revision && !["cancel","pause","supplement"].includes(command)) return conflict("討論已更新，請重新確認。");
+  const budget=callBudget(prev);
   const next:Meeting=structuredClone(prev);
   const lines:RecordLine[]=[];
   const prep=next.prep;
@@ -192,32 +264,34 @@ export async function controlMeeting(data:z.infer<typeof meetingSchema>):Promise
     }else{
       prep.confirmed=true;next.phase="running";next.note="";
     }
-  } else if((command==="exclude"||command==="replaceModel") && prep && prev.stage==="prepare" && prev.phase==="paused" && text){
+  } else if((command==="exclude"||command==="replaceModel") && prev.phase!=="running" && text){
     const idx=next.participants.findIndex(a=>a.id===text);
     if(idx<0)return conflict("找不到成員。");
     const a=next.participants[idx];
     if(command==="exclude"){
+      if(!prep||prev.stage!=="prepare"||prev.phase!=="paused")return conflict("請先暫停會前準備。");
       if(idx===0||next.participants.length<=2)return conflict("請保留主持人與至少一位成員。");
       next.participants.splice(idx,1);prep.readers.splice(idx,1);next.cursor=0;
       next.note="已依你的指示排除 "+a.name+"，繼續前請核對名單。";
     }else{
       const member=await getAgent(a.id) as Member|undefined;
       const cfg=await info(prev.roomId);
-      if(!member||member.status!=="active"||!member.roles.includes(a.role)||!canRead(member)||
+      const sharing=await policy(prev.roomId);
+      if(!member||member.status!=="active"||!member.roles.includes(a.role)||(cfg.space&&!canRead(member))||
         !["ollama","claude","codex"].includes(member.provider)||
-        ((cfg.space?.local||cfg.restricted)&&member.provider!=="ollama"))return conflict("請確認模型、角色及讀取權限。");
+        ((cfg.space?.local||cfg.restricted||sharing.mode==="local")&&member.provider!=="ollama"))return conflict("請確認模型、角色及讀取權限。");
       next.participants[idx]={...a,name:member.name,source:sourceLabel(member),roles:member.roles};
-      prep.readers[idx]={notes:{},attempts:0,updated:Date.now()};
-      next.note=member.name+" 將使用 "+sourceLabel(member)+" 從頭閱讀，請按繼續。";
+      if(prep){delete prep.readers[idx].error;prep.readers[idx].attempts=0;}
+      lines.push({body:member.name+" 改用 "+sourceLabel(member)+"，沿用個人筆記與討論進度。"});
     }
   } else if(command==="cancel") {
     next.phase="cancelled"; next.note="討論已結束，未啟動開發。";
   } else if(command==="pause" && prev.phase==="running") {
     next.phase="paused"; next.note="已暫停，繼續時會重新呼叫尚未完成的成員。";
-  } else if(command==="resume" && prev.phase==="paused" && prev.calls<prev.settings.calls) {
+  } else if(command==="resume" && prev.phase==="paused" && !budget.capped) {
     next.phase="running";next.note="";
-  } else if(command==="extend" && prev.phase==="paused" && prev.calls>=prev.settings.calls && prev.calls<5000) {
-    next.settings.calls=Math.min(5000,prev.calls+10); next.phase="running";next.note="";
+  } else if(command==="extend" && prev.phase==="paused" && budget.capped && budget.limit<5000) {
+    next.settings[prev.stage==="prepare"?"readingLimit":"calls"]=Math.min(5000,budget.limit+10); next.phase="running";next.note="";
   } else if(command==="proceed" && prev.phase==="question") {
     next.phase="running";next.note="";next.stage="propose";next.round=1;
     next.topic+="\n尚待釐清　"+prev.note+"\n使用者要求先依現有資訊提案，明列假設。";
@@ -230,17 +304,17 @@ export async function controlMeeting(data:z.infer<typeof meetingSchema>):Promise
     if(prep){
       const {space}=await info(prev.roomId);
       if(!space || space.version!==prep.version)return conflict("快照版本已變更。");
-      next.prep=prepare(next,space);
+      next.prep=prepare(next,space,prep);
     }
     Object.assign(next,{phase:"running",stage:prep?"prepare":"clarify",round:0,cursor:0,note:"",brief:"",previous:[],current:[],plans:[],ballots:[]});
-  } else if(command==="continue" && prev.phase==="decision" && prev.round<8 && prev.calls<prev.settings.calls) {
+  } else if(command==="continue" && prev.phase==="decision" && prev.round<8) {
     next.settings.max=prev.round+1;
     nextRound(next);
   } else return conflict("目前階段無法執行此操作，請重新確認。");
   if(next.phase==="running"&&next.prep && (command==="resume"||command==="extend")){
     for(const r of next.prep.readers) {r.attempts=0;delete r.error;}
   }
-  lines.push({body:next.note||({beginDiscussion:"已確認開始討論。",keepVersion:"依你的決定沿用原快照。",replaceModel:"重新指定模型。",exclude:"調整名單。",proceed:"開始獨立提案。",resume:"繼續討論",continue:"再討論一輪並重新表決",extend:"已提高呼叫上限至 "+next.settings.calls,
+  if(command!=="replaceModel")lines.push({body:next.note||({beginDiscussion:"已確認開始討論。",keepVersion:"依你的決定沿用原快照。",replaceModel:"重新指定模型。",exclude:"調整名單。",proceed:"開始獨立提案。",resume:"繼續討論",continue:"再討論一輪並重新表決",extend:"已提高"+budget.label+"呼叫上限至 "+callBudget(next).limit,
     supplement:"已補充需求，重新釐清與提案，先前投票失效。"} as Record<string,string>)[command]});
   const saved=await save(prev,next,...lines);
   if(!saved) return conflict("討論進度已改變，請再試一次。");

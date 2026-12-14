@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {setTimeout as wait} from "node:timers/promises";
-import {decisionGoal,unanimous,defaults} from "../src/lib/meeting.ts";
+import {estimateBudget,decisionGoal,unanimous,defaults} from "../src/lib/meeting.ts";
 
 export async function testMeeting(call,roster) {
   const open=async(topic,settings={})=>{
@@ -20,14 +20,33 @@ export async function testMeeting(call,roster) {
     }
     throw Error("Meeting timeout "+phase);
   }
+  assert.deepEqual(estimateBudget(defaults,10,3),{first:43,reading:40,readingLimit:50,calls:86});
+  assert.equal(estimateBudget(defaults,12,500).readingLimit,5000);
+  assert.equal(estimateBudget(defaults,4,3).calls,40);
+  assert.equal(estimateBudget(defaults,10,3,2,false).first,8);
+  assert.equal(estimateBudget(defaults,10,3,2,true).first,11);
   const roomId=await open("need-info");
   const question=await until(roomId,"question");
   assert.match(question.meeting.note,/規模/);
+  async function ask(before,agent){
+    const send={action:"send",roomId:before.roomId,meetingId:before.id,body:"@"+agent.name+" 請解釋",targets:[agent]};
+    await call({...send,meetingId:randomUUID()},409);
+    await call({...send,meetingId:undefined},409);
+    const q=await call(send);
+    const reply={action:"reply",roomId:before.roomId,messageId:q.id,agentId:agent.id};
+    await call({...reply,agentId:roster.qa.id},409);
+    const answer=await call(reply);
+    assert.equal(answer.body,"會中提問 · "+agent.name+" 已回答");
+    assert.equal((await call(reply)).id,answer.id);
+    assert.deepEqual((await load(before.roomId)).meeting,before);
+  }
+  await ask(question.meeting,roster.pm);
   const direct={action:"startFlow",key:randomUUID(),title:"test",roster,roomId,goal:"bypass",needProof:false};
   await call(direct,409);
   await call({action:"archiveRoom",roomId,updatedAt:question.rooms.find(r=>r.id===roomId).updatedAt},409);
   await call(act(question.meeting,"supplement","補充說明"));
   const {meeting:m,tasks,flow,messages}=await until(roomId,"decision");
+  await ask(m,roster.engineer);
   assert.equal(m.round,4);
   assert.equal(m.calls,29);
   assert.equal(tasks.length,0);
@@ -73,12 +92,18 @@ export async function testMeeting(call,roster) {
   assert.equal(bad.ballots.length,0);
   assert.equal(bad.stage,"vote");
   await call(act(bad,"cancel"));
-  const capped=await open("call-limit",{calls:5});
-  const limit=(await until(capped,"paused")).meeting;
-  assert.equal(limit.calls,5);
-  await call(act(limit,"resume"),409);
-  await call(act(limit,"extend"));
-  assert.equal((await until(capped,"paused")).meeting.calls,15);
+  const capped=await open("call-limit",{calls:5,autoBudget:false});
+  const limit=(await until(capped,"decision")).meeting;
+  await ask(limit,roster.reviewer);
+  assert.equal(limit.settings.calls,5);
+  assert.equal(limit.calls,28);
+  assert.equal(limit.localCalls,limit.calls);
+  assert.equal(limit.round,4);
+  await call(act(limit,"continue"));
+  const extra=(await until(capped,"decision")).meeting;
+  assert.equal(extra.round,5);
+  assert.equal(extra.localCalls,extra.calls);
+  await call(act(extra,"cancel"));
   const other=await call({action:"member",name:"另一位 PM",roles:["pm"],model:"test-model",provider:"ollama",notes:"",status:"active"});
   const {id:two}=await call({action:"room",name:"多位專案經理"});
   await call({action:"openMeeting",roomId:two,topic:"PM 交叉審議",

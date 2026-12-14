@@ -1,5 +1,6 @@
 .env
 .env.local
+/.aab-ollama-host*
 .next
 node_modules
 dist

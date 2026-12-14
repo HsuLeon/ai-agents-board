@@ -8,15 +8,27 @@ export const settingsSchema = z.object({
   mode:z.enum(["chat","team","develop"]), host:z.string().max(100),
   min:z.number().int().min(2).max(5), max:z.number().int().min(2).max(8),
   target:z.number().int().min(2).max(3), calls:z.number().int().min(5).max(5000),
+  autoBudget:z.boolean().default(false),
+  readingLimit:z.number().int().min(1).max(5000).default(40),
   manual:z.boolean().default(false),retries:z.number().int().min(0).max(3).default(3),
   idle:z.number().int().min(1).max(60).default(10),
   repairs:z.number().int().min(0).max(5)
 }).refine(s=>s.min<=s.max);
 export type Settings = z.infer<typeof settingsSchema>;
-export const defaults:Settings = {mode:"chat",host:"",min:3,max:5,target:2,calls:40,repairs:3,manual:false,retries:3,idle:10};
+export const defaults:Settings = {mode:"chat",host:"",min:3,max:5,target:2,calls:40,readingLimit:40,autoBudget:true,repairs:3,manual:false,retries:3,idle:10};
 export const settingsKey="board.collaboration.v1";
+// One clarification, a full initial vote, then discussion + vote per extra round.
+// Reserve one extra clarification and one reading retry per participant.
+export function estimateBudget(s:Pick<Settings,"min"|"max">,count:number,batches:number,cloudCount=count,cloudHost=cloudCount>0){
+  const host=Number(cloudHost);
+  const first=(s.min+1)*cloudCount+3*host;
+  const reading=batches?(batches+1)*cloudCount:0;
+  const cap=(n:number)=>Math.min(5000,Math.max(40,n));
+  return {first,reading,readingLimit:cap(reading+cloudCount),calls:cap(first+(s.max-s.min)*(2*cloudCount+host)+host)};
+}
 export function preferences() {
-  try { return settingsSchema.parse(JSON.parse(localStorage.getItem(settingsKey)??"null")); }
+  try { const stored=JSON.parse(localStorage.getItem(settingsKey)??"null");
+    return settingsSchema.parse({...stored,autoBudget:stored?.autoBudget??(stored?.calls===40&&stored?.readingLimit===undefined)}); }
   catch { return defaults; }
 }
 
@@ -35,10 +47,22 @@ export type Meeting={
   topic:string; context:string; brief:string; round:number; cursor:number;
   prep?:import("./space").Preparation;
   phase:"prepared"|"running"|"paused"|"question"|"decision"|"cancelled"|"approved";
-  stage:keyof typeof stages; note:string; calls:number; since:number;
+  stage:keyof typeof stages; note:string; calls:number; localCalls:number; readingCalls:number; localReadingCalls:number; since:number;
   previous:Statement[]; current:Statement[]; plans:Plan[]; ballots:Ballot[][];
   decision?:Decision;
 };
+export function isLocalParticipant(p:Participant){return p.source.split(" · ")[0]==="Ollama";}
+export function cloudDiscussionCalls(m:Meeting){return m.calls-m.localCalls;}
+export function cloudReads(m:Meeting){return m.readingCalls-m.localReadingCalls;}
+export function callBudget(m:Meeting){
+  if(m.stage!=="prepare"){
+    const used=cloudDiscussionCalls(m),limit=m.settings.calls;
+    return {label:"雲端討論",used,limit,capped:used>=limit&&!isLocalParticipant(m.participants[m.cursor])};
+  }
+  const used=cloudReads(m),limit=m.settings.readingLimit;
+  const pending=m.participants.filter((_,i)=>!m.prep?.readers[i].report);
+  return {label:"雲端閱讀",used,limit,capped:used>=limit&&pending.length>0&&!pending.some(isLocalParticipant)};
+}
 export function activeMeeting(m?:Meeting|null):m is Meeting & {phase:"prepared"|"running"|"paused"|"question"|"decision"} {
   return !!m && m.phase!=="cancelled" && m.phase!=="approved";
 }

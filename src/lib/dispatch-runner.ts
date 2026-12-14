@@ -1,3 +1,4 @@
+import {policy} from "./agent-memory";
 import { after } from "next/server";
 import type { Prisma } from "@prisma/client";
 import {info,restrictRoom} from "./space-store";
@@ -47,6 +48,7 @@ async function resolveMember(f:Flow) {
   }
   const cfg=await info(f.roomId);
   if((cfg.restricted||cfg.space?.local)&&m.provider!=="ollama" || cfg.space&&!canRead(m as Member))throw Error("工作區讀取授權或地端限制不符。");
+  if(m.provider!=="ollama"&&(await policy(f.roomId)).mode!=="full")throw Error("雲端派工需完整分享授權。");
   if(f.project) {
     const missing=missingTools(m as Member,f.project,role);
     if(missing.length) throw Error(m.name+" 已關閉"+missing.join("、")+"。請檢查權限後重試。");
@@ -62,6 +64,9 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
   if(!data.decision && (!data.goal || data.goal.length>16000)) return conflict("請填寫需求，最多 16,000 字。");
   if (data.title.startsWith(archivePrefix)) return conflict("請改用未封存的名稱。");
   if(data.project && data.needProof) return conflict("自動建置不需要手動暫停。");
+  const usesCloud=Object.values(data.roster).some(a=>!team.some(m=>m.id===a.id&&m.provider==="ollama"));
+  if(usesCloud&&(!data.roomId||(await policy(data.roomId)).mode!=="full"))
+    return conflict("雲端派工需先在指定討論串的「成員記憶」開啟完整分享，或改用全地端團隊。");
   const health = await checkHealth();
   for (const {role} of steps) {
     const person = data.roster[role];
@@ -85,8 +90,9 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
     const meeting=await readMeeting(roomId,tx);
     const cfg=await info(roomId,tx);
     if(cfg.space && !data.decision)return null;
+    if(usesCloud&&(await policy(roomId,tx)).mode!=="full")return null;
     if(cfg.restricted || cfg.space?.local){
-      if(Object.values(data.roster).some(a=>!team.some(m=>m.id===a.id&&m.provider==="ollama")))return null;
+      if(usesCloud)return null;
       await restrictRoom(roomId,tx);
     }
     if(cfg.space && (!meeting?.prep||!readyBarrier(cfg.space,meeting.prep,meeting.participants.length)||
@@ -292,7 +298,7 @@ function schedule(f:Flow) {
         const prompt = await promptFor(state,m);
         const saved = await readFlow(state.roomId);
         if (saved?.revision!==state.revision || controller.signal.aborted) return;
-        const {body:answer,model} = await complete(m,prompt,controller.signal);
+        const {body:answer,model} = await complete(m,prompt,controller.signal,{roomId:state.roomId,purpose:"full"});
         if (controller.signal.aborted) return;
         if (!answer) throw Error("未收到回覆，請重新派發此階段。");
         if(state.project) {
