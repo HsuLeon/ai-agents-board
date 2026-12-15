@@ -1,7 +1,17 @@
+let reportTimeouts=2;
+let firstTimeout=true;
 async function coordinateReply(prompt){
   const stage=prompt.split(" · ")[1];
   const data=JSON.parse(prompt.split("\n")[3]);
   const topic=data.協調目標;
+  if(topic==="report-timeout"&&stage==="report"&&reportTimeouts>0){
+    reportTimeouts--;
+    throw new DOMException("test","TimeoutError");
+  }
+  if(topic==="recover-timeout"&&stage==="plan"&&firstTimeout){
+    firstTimeout=false;
+    throw new DOMException("test","TimeoutError");
+  }
   if(topic==="timeout-case" && stage==="plan")throw new DOMException("test", "TimeoutError");
   const actor=Number(prompt.match(/你是 (\d+) 號/)[1]);
   if(topic.includes("CLOUD")&&/NEVER-SEND/.test(prompt))throw Error("private context exposed");
@@ -21,7 +31,7 @@ async function coordinateReply(prompt){
   }
   if(topic.includes("READING")&&stage!=="plan"&&!data.檢索結果)throw Error("missing shared evidence");
   if(stage==="plan")return {evidence,investigator:2,terms:["oldValue","OLDVALUE","LiveOnlyMarker"],draft:"第一版",requests:[{target:2,question:"有何風險？"},{target:2,question:"有何對策？"}]};
-  if(stage==="exchange")return {text:"建議先測試 "+actor,requests:actor===2?[{target:3,question:"怎麼驗證？"}]:[]};
+  if(stage==="exchange")return {text:"建議先測試 "+actor,requests:actor===2&&data.成員.length>=3?[{target:3,question:"怎麼驗證？"}]:[]};
   if(stage==="revise")return {evidence,draft:prompt.includes("建議先測試 3")?"加入驗證":"缺少意見",requests:[]};
   if(stage==="confirm"){
     if(data.前次紀錄.some(t=>t.立場&&t.輪===Number(prompt.match(/第 (\d+) 輪/)[1])))throw Error("votes exposed");
@@ -80,7 +90,15 @@ global.fetch = async (url, init) => {
     const decision=current.includes("team-choice")?{mode:"coordinate",text:"需要交叉確認"}:{mode:"answer",text:"回答一次",reason:"已有足夠資訊"};
     return Response.json({message:{content:current.includes("bad-intent")?"broken":JSON.stringify(decision)}});
   }
-  if(prompt.startsWith("主持人協調 · "))return Response.json({message:{content:JSON.stringify(await coordinateReply(prompt))}});
+  if(prompt.startsWith("主持人協調 · ")){
+    if(!body.stream||!body.format)throw Error("Expected structured stream");
+    const content=JSON.stringify(await coordinateReply(prompt));
+    return new Response([
+      {message:{thinking:"private reasoning"},done:false},
+      {message:{content:content.slice(0,4)},done:false},
+      {message:{content:content.slice(4)},done:true}
+    ].map(row=>JSON.stringify(row)).join("\n"));
+  }
   if(JSON.parse(init.body).stream){
     const text=prompt.includes("HOST-CHECK")?new URL(url).hostname:prompt.startsWith("會中提問 · ")?prompt.split("\n")[0]+" 已回答":"串流完成";
     const encoder=new TextEncoder();

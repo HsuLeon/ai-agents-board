@@ -42,15 +42,17 @@ export async function readAnswer<T>(response:Response,progress:(event:Progress)=
   throw Error("回覆傳輸中斷，請確認紀錄後再重試。");
 }
 
+export class OllamaIdleError extends Error {}
+
 export async function ollamaAnswer(url:string,model:string,prompt:string,signal:AbortSignal,
-  progress?:(event:Progress)=>void,idleMs=240000){
+  progress?:(event:Progress)=>void,idleMs=240000,format?:object){
   const idle=new AbortController();
   const reset=()=>setTimeout(()=>idle.abort(),idleMs);
-  let timer=reset(),body="",thinking=false;
+  let timer=reset(),body="",thinking=false,writing=false;
   try{
     const response=await fetch(url,{
       method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model,stream:true,messages:[{role:"user",content:prompt}]}),
+      body:JSON.stringify({model,format,stream:true,messages:[{role:"user",content:prompt}]}),
       signal:AbortSignal.any([signal,idle.signal])
     });
     if(!response.ok||!response.body)throw Error("Ollama 回傳 HTTP "+response.status+"，請檢查模型和記憶體。");
@@ -63,7 +65,10 @@ export async function ollamaAnswer(url:string,model:string,prompt:string,signal:
         clearTimeout(timer);timer=reset();
         if(delta&&typeof delta==="string"){
           body+=delta;
-          progress?.({stage:"writing",delta});
+          // Coordination progress carries only the stage. Partial JSON stays server-side.
+          if(!format)progress?.({stage:"writing",delta});
+          else if(!writing)progress?.({stage:"writing"});
+          writing=true;
         }else if(!thinking&&!body){
           thinking=true;
           progress?.({stage:"thinking"});
@@ -77,7 +82,9 @@ export async function ollamaAnswer(url:string,model:string,prompt:string,signal:
     }
     throw Error("Ollama 串流提前中斷，未儲存不完整的回覆。");
   }catch(e){
-    if(idle.signal.aborted)throw Error("Ollama 已連續 "+Math.round(idleMs/1000)+" 秒沒有新輸出，請確認主機狀態後重試。");
+    signal.throwIfAborted();
+    if(idle.signal.aborted || (e instanceof Error && e.name==="TimeoutError"))
+      throw new OllamaIdleError("連續 "+Math.round(idleMs/1000)+" 秒沒有新輸出，回覆逾時。");
     if(e instanceof SyntaxError||e instanceof TypeError)throw Error("Ollama 連線中斷或回傳格式異常，請檢查主機後重試。");
     throw e;
   }finally{clearTimeout(timer);}

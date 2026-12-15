@@ -81,6 +81,7 @@ export async function testCoordination(call,roster){
   assert.deepEqual(completed.meeting,meeting);
   await respond(delegated,true,409);
   console.log("Auto decision, pending consent, one reply, invalid output, stale and duplicate confirmations passed");
+  const scaleReply=await call({action:"send",roomId,meetingId:meeting.id,body:"規模為 12 人，先做試點",targets:[roster.pm]});
   const question=await call({action:"send",roomId,meetingId:meeting.id,body:"@all 請大家提出意見",targets:participants});
   for(const a of participants)await call({action:"reply",roomId,messageId:question.id,agentId:a.id});
   const begin={...start,meetingId:meeting.id,host:roster.engineer,topic:"slow subset"};
@@ -90,7 +91,12 @@ export async function testCoordination(call,roster){
   // committed the first call counter and before the model finishes.
   const inProgress=b=>b.coordination.local>0 && b.coordination.phase==="running";
   const running=(await until(inProgress)).coordination;
+  const swap={action:"member",roomId,id:roster.engineer.id,name:"ENGINEER",roles:["engineer"],status:"active",provider:"ollama",model:"second-only",ollamaHost:"192.168.10.24",notes:"",toolMode:"role"};
+  assert.match((await call(swap,409)).error,/暫停協調/);
   assert.deepEqual(await labels({id:running.anchor}),["你指定主持協調","ENGINEER 開始主持協調"]);
+  const snapshotProgress=await call({action:"watchCoordination",roomId,id:running.id,revision:running.revision,seen:"initial"});
+  assert.equal(snapshotProgress.activity.stage,"waiting");
+  assert.equal(snapshotProgress.changed,false);
   const changed=call({action:"watchCoordination",roomId,id:running.id,revision:running.revision});
   await call(control(running,"pause"));
   assert.equal((await changed).changed,true);
@@ -111,6 +117,10 @@ export async function testCoordination(call,roster){
   assert.equal(c.checks.length,3);
   assert.equal(c.cloud,0);
   assert.ok(c.sourceIds.includes(question.id));
+  assert.ok(c.clarification.replyIds.includes(scaleReply.id));
+  assert.ok(c.sourceIds.includes(scaleReply.id),"keep user clarification even if the host only selects the group question");
+  assert.equal(c.clarification.question,meeting.note);
+  assert.deepEqual(b.meeting,meeting);
   assert.equal(b.messages.filter(m=>m.replyTo===question.id&&c.sourceIds.includes(m.id)).length,4);
   assert.equal(b.messages.filter(m=>m.replyTo===c.anchor).length,1);
   assert.match(b.messages.at(-1).body,/3 位成員已逐一同意/);
@@ -148,12 +158,41 @@ export async function testCoordination(call,roster){
   assert.equal((await load()).coordination.phase,"cancelled");
   assert.deepEqual((await load()).meeting,meeting);
 
+  await call({...begin,topic:"recover-timeout"});
+  const recovered=await until(done);
+  assert.equal(recovered.coordination.local,recovered.coordination.turns.length+1);
+  assert.equal(recovered.coordination.turns.filter(t=>t.stage==="plan").length,1);
+  assert.equal(recovered.messages.filter(m=>m.replyTo===recovered.coordination.anchor).length,1);
   await call({...begin,topic:"timeout-case"});
   const timedOut=(await until(b=>b.coordination?.phase==="paused")).coordination;
   assert.equal(timedOut.stage,"plan");
-  assert.match(timedOut.note,/Ollama .*回覆逾時.*240 秒/);
+  assert.match(timedOut.note,/ENGINEER.*Ollama .*240 秒.*回覆逾時.*已重試一次/);
+  assert.equal(timedOut.local,3);
   assert.equal(timedOut.turns.length,1);
   await call(control(timedOut,"cancel"));
+
+  await call({...begin,topic:"report-timeout",host:roster.pm});
+  const before=await until(b=>b.coordination?.phase==="paused");
+  const report=before.coordination;
+  assert.equal(report.stage,"report");
+  assert.equal(report.checks.length,4);
+  await call({...swap,provider:"claude",model:""},409);
+  await call({...swap,roomId:undefined},409);
+  assert.deepEqual((await load()).coordination,report);
+  await call(swap);
+  const after=await load();
+  const newSource="Ollama · second-only @ 192.168.10.24";
+  const changedMembers=report.members.map(p=>p.id===swap.id?{...p,source:newSource}:p);
+  assert.equal(after.members.find(a=>a.id===swap.id).ollamaHost,swap.ollamaHost);
+  assert.equal(after.meeting.participants.find(p=>p.id===swap.id).source,newSource);
+  assert.deepEqual(after.coordination,{...report,members:changedMembers,revision:report.revision+1,updated:after.coordination.updated});
+  await call(control(report,"resume"),409);
+  await call(control(after.coordination,"resume"));
+  const finished=await until(done);
+  assert.equal(finished.coordination.local,report.local+1);
+  assert.equal(finished.messages.filter(m=>m.replyTo===report.anchor).length,1);
+  await call({...swap,model:"test-model",ollamaHost:roster.engineer.source.split(" @ ")[1]});
+  console.log("Paused Ollama handoff preserved confirmations and resumed only the final report");
 
   const {id:otherRoom}=await call({action:"room",name:"雲端權限測試"});
   await call({action:"send",roomId:otherRoom,body:"NEVER-SEND",targets:[roster.pm]});
@@ -177,5 +216,29 @@ export async function testCoordination(call,roster){
   await call({...extend,supplement:"未授權"},409);
   await call(extend);
   assert.equal((await cloudPhase("done")).limit,11);
-  console.log("Coordination tests passed");
+  const mixed=(await call({action:"room",name:"核准分享測試"})).id;
+  await call({action:"memory",roomId:mixed,revision:0,sharing:{mode:"selected",rounds:true,entries:[]}});
+  await call({action:"openMeeting",roomId:mixed,topic:"need-info",participants:[roster.pm,host],settings:defaults});
+  let mixedMeeting;
+  for(let i=0;i<100;i++){
+    mixedMeeting=(await call({action:"load",roomId:mixed})).meeting;
+    if(mixedMeeting.phase==="question")break;
+    await wait(80);
+  }
+  assert.equal(mixedMeeting.phase,"question");
+  const secret=await call({action:"send",roomId:mixed,meetingId:mixedMeeting.id,body:"NEVER-SEND",targets:[roster.pm]});
+  const proceed={action:"meeting",roomId:mixed,id:mixedMeeting.id,revision:mixedMeeting.revision,command:"proceed",answerIds:[secret.id]};
+  await call(proceed,409);
+  await call({...start,roomId:mixed,meetingId:mixedMeeting.id,policyRevision:1,topic:"CLOUD"});
+  let snapshot;
+  for(let i=0;i<150;i++){
+    snapshot=await call({action:"load",roomId:mixed});
+    if(snapshot.coordination.phase!=="running")break;
+    await wait(80);
+  }
+  assert.equal(snapshot.coordination.phase,"done",snapshot.coordination.note);
+  assert.equal(snapshot.coordination.clarification,undefined);
+  assert(!snapshot.coordination.sourceIds.includes(secret.id));
+  assert.deepEqual(snapshot.meeting,mixedMeeting);
+  console.log("Coordination and private clarification isolation tests passed");
 }

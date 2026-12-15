@@ -34,7 +34,7 @@ export function agenda(m:Meeting,notes?:string) {
   const actor=m.participants[m.cursor];
   const jobs={
     prepare:"請先完成會前準備。",
-    clarify:'釐清目標、限制和成功條件，不提解法。只有缺少關鍵資訊才問使用者。question 只可填需要使用者回答的問題，足以開始討論就填空字串。只輸出 JSON {"brief":"目標與限制","question":""}。',
+    clarify:'釐清目標、限制和成功條件，不提解法。先核對既有需求、使用者補充與背景。明確回答過的項目不要再問，技術推測列為待查證。只有缺少關鍵資訊才問使用者。question 只可填需要使用者回答的問題，足以開始討論就填空字串。只輸出 JSON {"brief":"目標與限制","question":""}。',
     propose:"獨立提出具體做法、優缺點、替代方案與驗收方式。不要猜測其他人的提案。",
     critique:"逐一點名評論其他成員的提案。指出優點、缺點、反例、成本及可驗證的改進辦法，說明對自己提案的影響。",
     revise:"回應前一輪對你與其他人的質疑，逐點說明採納或保留的理由，修正方案，特別處理尚未解決的異議。",

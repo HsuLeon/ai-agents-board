@@ -1,9 +1,10 @@
 "use client";
 
+import {clarificationReplies} from "@/lib/clarification";
 import {InquiryPanel} from "@/components/inquiry-panel";
-import { CoordinationPanel } from "@/components/coordination-panel";
+import { CoordinationBar, CoordinationPanel } from "@/components/coordination-panel";
 import { Modal } from "@/components/chat-dialogs";
-import { suggestedHost, isActive, speaker, isCoordinationCommand, requestLabel, type QuestionTarget } from "@/lib/coordination";
+import { suggestedHost, isActive, isCoordinationCommand, requestLabel, type CoordinationActivity, type QuestionTarget } from "@/lib/coordination";
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, useWorkspace } from "@/components/workspace";
@@ -22,7 +23,7 @@ import { attachText, routeDraft } from "@/lib/mentions";
 import { MemoryDialog } from "@/components/memory-dialog";
 import { SpaceDialog } from "@/components/space-dialog";
 import { canRead } from "@/lib/space";
-import { Decisions, MeetingBar, memberProgress, StartMeeting } from "@/components/meeting-panel";
+import { Decisions, MeetingBar, MemberStatus, StartMeeting } from "@/components/meeting-panel";
 import { activeMeeting, defaults, modes, preferences, decisionGoal, type Decision } from "@/lib/meeting";
 import { StartFlow, FlowPanel } from "@/components/flow-panel";
 import { flowLabel, workingRole, stageLabel, steps, type FlowResumePlan } from "@/lib/dispatch";
@@ -157,7 +158,9 @@ export default function Studio() {
   useEffect(()=>{chooseReply(undefined);},[roomId]);
   useEffect(()=>{setInspect(autonomous&&advisor?.provider==="ollama");},[choiceId,autonomous,advisor?.provider]);
   const coord=board.coordination;
+  const [activity,setActivity]=useState<CoordinationActivity>();
   const activeCoord=isActive(coord);
+  const replies=meeting?.phase==="question"&&!activeCoord?clarificationReplies(meeting,messages):[];
   const coordRunning=coord?.phase==="running";
   const coordHost=recipients[0];
   const canCoordinate=!!(meeting||mode==="chat")&&!!coordHost&&!/^\s*@all\b/i.test(draft)&&
@@ -215,11 +218,16 @@ export default function Studio() {
     if(!coordRunning||loading)return;
     const ctrl=new AbortController();
     const since={roomId,id:coord.id,revision:coord.revision};
+    let seen:CoordinationActivity["stage"]|"initial"="initial";
     async function watch(){
       while(!ctrl.signal.aborted){
         try{
-          const result=await api<{changed:boolean}>("watchCoordination",since,ctrl.signal);
+          const result=await api<{changed:boolean;activity?:CoordinationActivity}>("watchCoordination",{...since,seen},ctrl.signal);
           if(ctrl.signal.aborted)break;
+          if(result.activity){
+            setActivity(result.activity);
+            seen=result.activity.stage;
+          }
           if(result.changed){
             await load(roomId);
             // Let React replace this subscription when the revision changes.
@@ -244,11 +252,11 @@ export default function Studio() {
     showMeeting(false);setDraft("");setError("");
     await load(roomId).catch(e=>setError(e.message));
   }
-  async function controlMeeting(command:string,text?:string) {
+  async function controlMeeting(command:string,text?:string,answerIds?:number[],shareAnswers?:boolean) {
     if(!meeting || pending) return;
     waitForMeeting(true);setError("");
     try {
-      await api("meeting",{roomId,id:meeting.id,revision:meeting.revision,command,text});
+      await api("meeting",{roomId,id:meeting.id,revision:meeting.revision,command,text,answerIds,shareAnswers});
       if(command==="supplement")setDraft("");
       if(command==="cancel") selectMode("chat");
     } catch(e) {setError((e as Error).message);}
@@ -388,7 +396,7 @@ export default function Studio() {
         {board.meeting?.prep && board.meeting.prep.version===space?.version&&<button onClick={()=>showSpace("reports")}>準備報告</button>}
         {(space?.files.some(f=>f.editable)||!!board.workspace?.changes.length)&&<button onClick={()=>showSpace("changes")}>修改紀錄</button>}
       </div>}
-      {meeting && <MeetingBar m={meeting} space={space} reports={()=>showSpace("reports")} busy={pending||activeCoord} control={controlMeeting} review={()=>decisionRef.current?.scrollIntoView({block:"start"})}/>}
+      {activeCoord && coord ? <CoordinationBar run={coord} activity={activity}/> : meeting && <MeetingBar key={meeting.id+":"+meeting.revision} replies={replies} m={meeting} space={space} reports={()=>showSpace("reports")} busy={pending||!!busy} control={controlMeeting} review={()=>decisionRef.current?.scrollIntoView({block:"start"})}/>}
       <div className="feed" ref={feed}>
         {!messages.length && !loading && !archived && <section className="welcome">
           <Trio/>
@@ -486,8 +494,7 @@ export default function Studio() {
         {members.map(m => <button className="person" key={m.id} title={"編輯 "+m.name} onClick={() => open({kind:"member",agent:m})}>
           <div className={"avatar "+m.roles[0]}><BotFace role={m.roles[0]} size={34}/><i className={available(m,health) ? "online":""}/></div>
           <div><div className="byline"><b>{m.name}</b><span className={"badge "+m.roles[0]}>{roles[m.roles[0]]}</span></div>
-            {coordRunning&&coord.members[speaker(coord)-1].id===m.id&&<small className="working">協調中</small>}
-            {meeting && <small className={meeting.phase==="running"&&(meeting.stage==="prepare"?meeting.participants.some((p,i)=>p.id===m.id&&meeting.prep?.readers[i].active):meeting.participants[meeting.cursor].id===m.id)?"working":""}>{memberProgress(meeting,m.id,space)}</small>}
+            <MemberStatus id={m.id} coord={coord} meeting={meeting} hasReplies={replies.length>0} space={space}/>
             {running && flow && <small className={activeId===m.id ? "working":""}>
               {activeId===m.id ? "● "+stageLabel(flow)+"中" :
                 steps.slice(flow.index+1).some(s=>flow.roster[s.role].id===m.id) ? "等待交接" :

@@ -6,7 +6,9 @@ import { readerLabel,type Space } from "@/lib/space";
 import { Modal } from "./chat-dialogs";
 import { sourceLabel, type Member } from "@/lib/chat";
 import { roleLabels } from "@/lib/ui-text";
-import { cloudDiscussionCalls, cloudReads, estimateBudget, callBudget, stages, unanimous, votes, type Meeting, type Decision, type Settings } from "@/lib/meeting";
+import {coordinationProgress,isActive,type Coordination} from "@/lib/coordination";
+import type {PriorAnswer} from "@/lib/clarification";
+import { isLocalParticipant, cloudDiscussionCalls, cloudReads, estimateBudget, callBudget, stages, unanimous, votes, type Meeting, type Decision, type Settings } from "@/lib/meeting";
 
 export function StartMeeting({ready,settings,topic,start,close,space}:{
   space?:Space|null;
@@ -83,7 +85,23 @@ export function StartMeeting({ready,settings,topic,start,close,space}:{
   </Modal>;
 }
 
-export function memberProgress(m:Meeting,id:string,space?:Space|null) {
+export function MemberStatus({id,coord,meeting,space,hasReplies}:{
+  id:string;coord?:Coordination|null;meeting:Meeting|null;space?:Space|null;hasReplies:boolean
+}) {
+  if(coord && isActive(coord)){
+    const label=coordinationProgress(coord,id);
+    return <small className={label==="協調中"?"working":""}>{label}</small>;
+  }
+  if(!meeting)return null;
+  const seat=meeting.participants.findIndex(p=>p.id===id);
+  const working=seat>=0 && meeting.phase==="running" && (meeting.stage==="prepare"
+    ? meeting.prep?.readers[seat].active : meeting.cursor===seat);
+  const label=seat>=0 && meeting.phase==="question" && hasReplies
+    ? "待確認需求" : memberProgress(meeting,id,space);
+  return <small className={working?"working":""}>{label}</small>;
+}
+
+function memberProgress(m:Meeting,id:string,space?:Space|null) {
   const i=m.participants.findIndex(a=>a.id===id);
   if(i<0) return "未參與本次討論";
   if(m.stage==="prepare"&&m.prep){
@@ -103,8 +121,43 @@ export function memberProgress(m:Meeting,id:string,space?:Space|null) {
   return i<m.cursor?"已完成"+stages[m.stage]:"等待"+stages[m.stage];
 }
 
-type Control=(command:string,text?:string)=>Promise<void>;
-export function MeetingBar({m,control,busy,review,space,reports}:{space?:Space|null;reports:()=>void;m:Meeting;control:Control;busy:boolean;review:()=>void}) {
+type Control=(command:string,text?:string,answerIds?:number[],shareAnswers?:boolean)=>Promise<void>;
+function ReuseAnswers({m,replies,control,busy,close}:{
+  m:Meeting;replies:PriorAnswer[];control:Control;busy:boolean;close:()=>void
+}) {
+  const [selected,select]=useState<number[]>([]);
+  const [share,consent]=useState(false);
+  const cloud=m.participants.filter(p=>!isLocalParticipant(p)).map(p=>p.name);
+  return <Modal title="沿用先前回答" close={close}>
+    <div className="reuse-answers">
+      <p><strong>{m.participants[0].name} 的原問題</strong></p>
+      <p>{m.note}</p>
+      <p>勾選要加入正式需求的原文。團隊會沿用已讀資料，直接開始提案。</p>
+      <div className="reply-list">
+        {replies.map(({id,body})=><label key={id}>
+          <input type="checkbox" checked={selected.includes(id)} disabled={busy} onChange={e=>{
+            select(e.target.checked?[...selected,id]:selected.filter(n=>n!==id));
+            consent(false);
+          }}/>
+          <span><b>我的發言 #{id}</b>{"\n"}{body}</span>
+        </label>)}
+      </div>
+      {cloud.length>0&&<label>
+        <input type="checkbox" checked={share} disabled={!selected.length||busy} onChange={e=>consent(e.target.checked)}/>
+        同意將勾選的原文作為正式討論內容，分享給雲端成員 {cloud.join("、")}
+      </label>}
+      <footer>
+        <button className="outline" onClick={close}>取消</button>
+        <button className="primary" disabled={busy||!selected.length||!!cloud.length&&!share}
+          onClick={()=>{close();void control("proceed",undefined,selected,share);}}>沿用並開始提案</button>
+      </footer>
+    </div>
+  </Modal>;
+}
+
+
+export function MeetingBar({m,control,busy,review,space,reports,replies}:{replies:PriorAnswer[];space?:Space|null;reports:()=>void;m:Meeting;control:Control;busy:boolean;review:()=>void}) {
+  const [reuse,setReuse]=useState(false);
   const budget=callBudget(m);
   const capped=budget.capped;
   const pendingReports=m.phase==="paused"&&m.stage==="prepare"&&space&&m.prep&&
@@ -114,13 +167,14 @@ export function MeetingBar({m,control,busy,review,space,reports}:{space?:Space|n
   return <section className="flow-panel meeting-bar" aria-label="團隊討論進度">
     <div className="flow-actions">
       <Users size={16}/><b role="status">{m.phase==="prepared"?"等待確認":running&&m.stage==="prepare"?"會前準備中":running?m.participants[m.cursor].name+" · "+stages[m.stage]+"中":
-        m.phase==="paused"?"討論暫停":m.phase==="question"?"請按「補充需求」回答主持人":"等待你決策"}</b>
+        m.phase==="paused"?"討論暫停":m.phase==="question"?(replies.length?"可沿用先前發言，或補充需求":"請按「補充需求」回答主持人"):"等待你決策"}</b>
       <span>{m.round?"第 "+m.round+" / "+m.settings.max+" 輪":m.stage==="prepare"?"共同閱讀":"需求釐清"} {m.prep&&<>· 地端閱讀 {m.localReadingCalls} 次（不限）· 雲端閱讀 {cloudReads(m)}/{m.settings.readingLimit} </>}· 地端討論 {m.localCalls} 次（不限）· 雲端討論 {cloudDiscussionCalls(m)}/{m.settings.calls}</span>
       {m.phase==="prepared"&&<button disabled={busy} onClick={()=>{
         if(m.prep?.changed) {if(confirm("確認使用已讀取的舊快照繼續？"))control("keepVersion");}
         else control("beginDiscussion");
       }}>{m.prep?.changed?"沿用舊快照":"開始討論"}</button>}
-      {m.phase==="question" && <button disabled={busy} onClick={()=>control("proceed")}>依現有資訊提案</button>}
+      {replies.length>0&&<button disabled={busy} onClick={()=>setReuse(true)}>沿用先前回答</button>}
+      {m.phase==="question" && <button disabled={busy} onClick={()=>control("proceed")}>{replies.length?"僅依原需求提案":"依現有資訊提案"}</button>}
       {running && <button disabled={busy} onClick={()=>control("pause")}><Pause size={13}/>暫停</button>}
       {m.phase==="paused" && (!capped || budget.limit<5000) &&
         <button disabled={busy} onClick={()=>control(capped?"extend":"resume")}><Play size={13}/>{capped?"增加"+budget.label+"額度 "+Math.min(5000-budget.limit,10)+" 次並繼續":pendingReports?"重試 "+pendingReports+" 份報告並繼續":"繼續討論"}</button>}
@@ -130,7 +184,8 @@ export function MeetingBar({m,control,busy,review,space,reports}:{space?:Space|n
     {m.stage==="prepare"&&space&&m.prep&&<Readiness m={m} s={space} open={reports}/>}
     {running && m.stage!=="prepare" && <div className="team-meter">{m.participants.map(p=>
       <span key={p.id} className={m.participants[m.cursor].id===p.id?"current":""}>{p.name} · {memberProgress(m,p.id)}</span>)}</div>}
-    {m.note && <small>{m.note}</small>}
+    {m.note && (replies.length?<details><summary>查看主持人原問題</summary><small>{m.note}</small></details>:<small>{m.note}</small>)}
+    {reuse&&<ReuseAnswers m={m} replies={replies} control={control} busy={busy} close={()=>setReuse(false)}/>}
   </section>;
 }
 

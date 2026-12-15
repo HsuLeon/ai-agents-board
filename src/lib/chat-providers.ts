@@ -162,6 +162,8 @@ export async function complete(agent: Member, prompt: string, signal: AbortSigna
       throw new Error("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
     }
     if(access.purpose==="question"&&!format)return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress);
+    if(access.purpose==="discussion"&&format&&progress)
+      return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress,240000,format);
     const timeout = AbortSignal.timeout(240000);
     let data;
     try {

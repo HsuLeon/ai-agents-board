@@ -28,6 +28,15 @@ test("thinking and text renew the idle timer across split UTF-8 frames",async t=
   assert.equal(result.body,"測試完成");
   assert.deepEqual(log,[{stage:"thinking"},{stage:"writing",delta:"測試"},{stage:"writing",delta:"完成"}]);
 });
+test("structured replies renew on activity and expose only stages",async t=>{
+  mock(t,[{message:{thinking:"private"}},{message:{content:'{"ok":'}},{message:{content:'true}'}},{done:true}],100);
+  const events=[];
+  const format={type:"object"};
+  const result=await ollamaAnswer("http://test.invalid","mock","test",new AbortController().signal,event=>events.push(event),250,format);
+  assert.deepEqual(JSON.parse(result.body),{ok:true});
+  assert.deepEqual(JSON.parse(fetch.mock.calls[0].arguments[1].body).format,format);
+  assert.deepEqual(events,[{stage:"thinking"},{stage:"writing"}]);
+});
 test("an idle response is stopped",async t=>{
   mock(t,[{message:{content:"一半"}}],0,true);
   await assert.rejects(call(undefined,50),/沒有新輸出/);

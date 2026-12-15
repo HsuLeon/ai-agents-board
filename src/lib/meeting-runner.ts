@@ -1,7 +1,8 @@
+import {priorReplies} from "./clarification-store";
 import {research} from "./inquiry";
 import {legacyHost} from "./ollama-host";
 import {latest as coordination} from "./coordination-store";
-import {isActive as coordinating} from "./coordination";
+import {isActive as coordinating,type Coordination} from "./coordination";
 import {policy,remember,recall,personalContext} from "./agent-memory";
 import { after } from "next/server";
 import { prepare, prepareStep, inspectVersion } from "./preparation";
@@ -27,6 +28,8 @@ export const openSchema=z.object({
 export const meetingSchema=z.object({
   action:z.literal("meeting"),roomId:id,id:z.string().uuid(),revision:z.number().int().nonnegative(),
   command:z.enum(["pause","resume","cancel","supplement","continue","extend","proceed","beginDiscussion","keepVersion","exclude","replaceModel"]),
+  answerIds:z.array(z.number().int().positive()).min(1).max(60).optional(),
+  shareAnswers:z.boolean().optional(),
   text:z.string().trim().min(1).max(16000).optional()
 });
 const conflict=(error:string)=>Response.json({error},{status:409});
@@ -95,8 +98,14 @@ export async function record(tx:Prisma.TransactionClient,roomId:string,line:Reco
 
 // Compare and swap both the session and revision. Every action, including
 // stopping an in-flight request, invalidates its pending output.
-export async function persist(tx:Prisma.TransactionClient,prev:Meeting,next:Meeting,lines:RecordLine[]) {
-  if(prev.phase!=="running"&&coordinating(await coordination(prev.roomId,tx)))return null;
+export async function persist(tx:Prisma.TransactionClient,prev:Meeting,next:Meeting,lines:RecordLine[],handoff?:Coordination) {
+  if(prev.phase!=="running"){
+    const current=await coordination(prev.roomId,tx);
+    if(handoff){
+      if(current?.phase!=="paused"||current.id!==handoff.id||current.revision!==handoff.revision||
+        current.meetingId!==prev.id||next.phase!==prev.phase)return null;
+    }else if(coordinating(current))return null;
+  }
   next.revision=prev.revision+1;
   next.since=Date.now();
   const changed=await tx.teamDiscussion.updateMany({
@@ -295,8 +304,22 @@ export async function controlMeeting(data:z.infer<typeof meetingSchema>,pauseRet
     next.settings[prev.stage==="prepare"?"readingLimit":"calls"]=Math.min(5000,budget.limit+10); next.phase="running";next.note="";
   } else if(command==="proceed" && prev.phase==="question") {
     next.phase="running";next.note="";next.stage="propose";next.round=1;
-    next.topic+="\n尚待釐清　"+prev.note+"\n使用者要求先依現有資訊提案，明列假設。";
-    lines.push({body:"依現有資訊開始提案，未確認處請列為假設。",human:true});
+    if(data.answerIds){
+      const ids=new Set(data.answerIds);
+      const replies=(await priorReplies(prisma,prev)).filter(r=>ids.has(r.id));
+      if(replies.length!==data.answerIds.length)return conflict("只能沿用這次釐清後回給主持人的訊息，請重新確認。");
+      if(next.participants.some(p=>!isLocalParticipant(p))&&!data.shareAnswers)
+        return conflict("請先確認可以將所選原文分享給雲端成員。");
+      const answers=replies.map(r=>"#"+r.id+"　"+r.body).join("\n");
+      const topic=next.topic+"\n主持人原問題　"+prev.note+"\n使用者確認沿用的原文（依發言順序）\n"+answers+
+        "\n以明確回答為準，疑問及推測不視為決定，未確認處列為假設。";
+      if(topic.length>24000)return conflict("原需求與所選回答合計過長，請減少選取或使用「補充需求」。");
+      next.topic=topic;
+      lines.push({body:"已確認沿用 "+replies.map(r=>"#"+r.id).join("、")+"，保留閱讀進度並開始提案。",human:true});
+    }else{
+      next.topic+="\n尚待釐清　"+prev.note+"\n使用者要求先依現有資訊提案，明列假設。";
+      lines.push({body:"依現有資訊開始提案，未確認處請列為假設。",human:true});
+    }
   } else if(command==="supplement" && text) {
     if(prev.phase==="question") next.topic+="\n主持人提問　"+prev.note;
     if(next.topic.length+text.length>24000) return conflict("需求與補充合計過長，請縮短內容。");

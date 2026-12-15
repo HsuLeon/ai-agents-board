@@ -20,11 +20,18 @@ export type ReadingRecord={
   total:number;files:number;catalog:string[];
   readers:{id:string;count:number;segments:number[];report:boolean}[];
 };
+export type CoordinationActivity = {
+  id:string;
+  revision:number;
+  stage:"waiting"|"thinking"|"writing";
+  started:number;
+};
 export type Coordination={
   id:string;roomId:string;revision:number;anchor:number;sourceIds:number[];topic:string;
   members:Seat[];omitted:string[];candidates:number[];groupIds?:number[];restricted:boolean;version?:string;policyRevision:number;shared:boolean;meetingId?:string;
   phase:"running"|"paused"|"cancelled"|"done";stage:keyof typeof stages;
   round:number;queue:Query[];followUps?:Query[];draft:string;turns:Turn[];notes:string[];note:string;
+  clarification?:{question:string;replyIds:number[]};
   liveSearch?:boolean;investigation?:Investigation;
   evidence?:number[];reading?:ReadingRecord; rulings?:Ruling[]; stopReason?:string;
   local:number;cloud:number;limit:number;checks:Turn[];updated:number;
@@ -41,6 +48,27 @@ export function speaker(c:Coordination){
   if(c.stage==="confirm")return c.checks.length+1;
   return 1;
 }
+
+// Report only the active workflow. Completion is per round and per phase:
+// a participant who spoke during exchange may still owe a confirmation.
+export function coordinationProgress(c: Coordination, id: string) {
+  if (!isActive(c)) return "";
+  const seat = c.members.findIndex(p => p.id === id) + 1;
+  if (!seat) return "未參與本次協調";
+  if (c.phase === "paused") {
+    const actor = speaker(c);
+    if (actor === seat) return stages[c.stage] + (/逾時/.test(c.note) ? " · 回覆逾時" : " · 已暫停");
+    return "等待 " + c.members[actor-1].name + " 接續";
+  }
+  if (speaker(c) === seat) return "協調中";
+  if (c.stage === "select") return "等待主持人選人";
+  if (c.stage === "confirm") return seat <= c.checks.length ? "已完成發言" : "等待協調發言";
+  if (c.stage === "report") return "已完成發言";
+  if (c.queue.some(q => q.target === seat)) return "等待協調發言";
+  return c.turns.some(t => t.round === c.round && t.actor === seat && t.stage !== "select")
+    ? "已完成發言" : "等待協調發言";
+}
+
 export function unanimous(c:Coordination){
   return c.checks.length===c.members.length&&c.checks.every(t=>t.position==="agree");
 }

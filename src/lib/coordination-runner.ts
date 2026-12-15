@@ -1,3 +1,5 @@
+import {priorReplies} from "./clarification-store";
+import {clarificationContext} from "./clarification";
 import {research,scopeFor} from "./inquiry";
 import {investigate} from "./coordination-search";
 import {after} from "next/server";
@@ -13,7 +15,8 @@ import {readMeeting} from "./meeting-runner";
 import {activeMeeting,type Meeting} from "./meeting";
 import {info,restrictRoom} from "./space-store";
 import {canRead,reference,type Space} from "./space";
-import {advance,create,latest} from "./coordination-store";
+import {OllamaIdleError} from "./reply-stream";
+import {advance,create,latest,reportActivity,clearActivity} from "./coordination-store";
 import {logReply,preserveSuggestion} from "./reply-log";
 import {maxEvidence,requestLabel,isCoordinationCommand,suggestedHost,speaker,isActive,type Coordination,type Seat,type ReadingRecord} from "./coordination";
 import {applyTurn,buildPrompt,FormatError} from "./coordination-logic";
@@ -64,11 +67,12 @@ async function context(c:Coordination,db:DB){
 }
 async function references(c:Coordination,db:DB){
   const rows=await db.chatMessage.findMany({where:{roomId:c.roomId,id:{in:c.sourceIds}},orderBy:{id:"asc"},
-    select:{id:true,author:true,body:true,agentId:true}});
+    select:{id:true,author:true,body:true,agentId:true,source:true}});
   if(rows.length!==c.sourceIds.length||rows.some(r=>!r.agentId&&r.author!=="我"))
     throw Error("有引用不屬於本串或不是成員發言。");
   if(rows.reduce((sum,r)=>sum+r.body.length,0)>maxEvidence)throw Error("引用過長，請縮小範圍。");
-  return rows.map(({id,author,body})=>({id,author,body}));
+  const lastReport=[...rows].reverse().find(r=>r.source?.startsWith("協調報告 · "));
+  return rows.map(({id,author,body})=>({id,author,body,previousReport:id===lastReport?.id||undefined}));
 }
 function matches(a:Member|undefined,p:Seat,c:Coordination){
   return !!a&&a.status==="active"&&a.name===p.name&&a.provider===p.provider&&sourceLabel(a)===p.source&&
@@ -143,7 +147,10 @@ async function start(data:Input,team:Member[]){
     const candidates:number[]=[];
     let remaining=maxEvidence;
     const thread=group?[group,...allowed.filter(m=>m.replyTo===group.id)]:[];
-    const priority=[...thread,...allowed];
+    const replies=current?.phase==="question"&&!restricted
+      ? clarificationContext(await priorReplies(tx,current,data.questionId)) : [];
+    const lastReport=allowed.find(m=>m.source?.startsWith("協調報告 · "));
+    const priority=[...replies,...(lastReport?[lastReport]:[]),...thread,...allowed];
     for(const m of priority){
       if(candidates.includes(m.id)||m.body.length>remaining)continue;
       candidates.push(m.id);remaining-=m.body.length;
@@ -152,6 +159,7 @@ async function start(data:Input,team:Member[]){
       liveSearch:data.liveSearch,groupIds:thread.map(m=>m.id).filter(id=>candidates.includes(id)),
       sourceIds:candidates,candidates,restricted,omitted,members,shared,version:data.version,meetingId:data.meetingId,policyRevision,
       phase:"running",stage:"select",round:1,queue:[],checks:[],draft:"",note:"",notes:[],turns:[],local:0,cloud:0,limit:data.limit};
+    if(current && replies.length)c.clarification={question:current.note,replyIds:replies.map(r=>r.id)};
     await context(c,tx);
     if(cfg.space&&!restricted)c.reading=await readingRecord(cfg.space,current??null,c,tx);
     if(cfg.space?.local)await restrictRoom(roomId,tx);
@@ -214,7 +222,10 @@ async function step(c:Coordination,signal:AbortSignal){
   try{
     signal.throwIfAborted();
     const evidence=c.liveSearch&&!c.shared&&c.stage==="exchange"?await research(c.roomId,a,[c.topic.slice(0,1800),c.queue[0].question.slice(0,1400),JSON.stringify(c.investigation?.result?.matches.map(m=>({term:m.term,count:m.count,provided:m.provided})))].join("\n"),signal,sharing.revision,true):"";
-    const {body}=await complete(a,prompt+evidence,signal,{roomId:c.roomId,purpose:"discussion",revision:sharing.revision},format);
+    if(local)reportActivity(claimed,"waiting");
+    const {body}=await complete(a,prompt+evidence,signal,
+      {roomId:c.roomId,purpose:"discussion",revision:sharing.revision},format,
+      local ? event=>reportActivity(claimed,event.stage) : undefined);
     signal.throwIfAborted();
     await context(claimed,prisma);
     const next=structuredClone(claimed);
@@ -222,9 +233,17 @@ async function step(c:Coordination,signal:AbortSignal){
     next.note="";
     return await advance(claimed,next,final);
   }catch(e){
-    if(!signal.aborted&&e instanceof FormatError&&!claimed.note)
+    if(signal.aborted)return null;
+    if(local && e instanceof OllamaIdleError){
+      const message=p.name+" · "+p.source+"，"+e.message;
+      if(!claimed.note)return advance(claimed,{...claimed,note:"逾時後自動重試一次。"+message});
+      return pause(claimed,message+"已重試一次，請檢查主機或更換模型後繼續。");
+    }
+    if(e instanceof FormatError&&!claimed.note)
       return advance(claimed,{...claimed,note:"自動重試一次。"+e.message});
-    return signal.aborted?null:pause(claimed,reason(e));
+    return pause(claimed,reason(e));
+  }finally{
+    clearActivity(claimed);
   }
 }
 function schedule(initial:Coordination){
