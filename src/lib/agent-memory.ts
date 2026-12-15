@@ -14,22 +14,14 @@ export type Sharing=z.infer<typeof sharingSchema>;
 export type Policy=Sharing & {revision:number};
 export const memorySchema=z.object({action:z.literal("memory"),roomId:z.string().min(1).max(100),
   agentId:z.string().min(1).max(100).optional(),revision:z.number().int().nonnegative().optional(),sharing:sharingSchema.optional()});
-let init:Promise<unknown>|undefined;
-export async function ensureMemory(){
-  init??=prisma.$executeRaw`CREATE TABLE IF NOT EXISTS "RoomMemory" (
-    "roomId" TEXT NOT NULL, "slot" TEXT NOT NULL, "content" TEXT NOT NULL,
-    PRIMARY KEY ("roomId","slot"), FOREIGN KEY ("roomId") REFERENCES "ChatRoom" ("id") ON DELETE CASCADE ON UPDATE CASCADE
-  )`.catch(e=>{init=undefined;throw e;});
-  await init;
-}
 async function read(roomId:string,slot:string,db:DB){
-  const [row]=await db.$queryRaw<{content:string}[]>`SELECT content FROM RoomMemory WHERE roomId=${roomId} AND slot=${slot}`;
+  const [row]=await db.$queryRaw<{content:string}[]>`SELECT content FROM "RoomMemory" WHERE "roomId"=${roomId} AND slot=${slot}`;
   return row?JSON.parse(row.content):null;
 }
 async function write(roomId:string,slot:string,value:unknown,db:DB){
   const content=JSON.stringify(value);
-  await db.$executeRaw`INSERT INTO RoomMemory(roomId,slot,content) VALUES(${roomId},${slot},${content})
-    ON CONFLICT(roomId,slot) DO UPDATE SET content=excluded.content`;
+  await db.$executeRaw`INSERT INTO "RoomMemory"("roomId",slot,content) VALUES(${roomId},${slot},${content})
+    ON CONFLICT("roomId",slot) DO UPDATE SET content=excluded.content`;
 }
 export async function policy(roomId:string,db:DB=prisma):Promise<Policy>{
   return await read(roomId,"sharing",db)??{revision:0,mode:"selected",rounds:false,entries:[]};

@@ -1,20 +1,27 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { once } from "node:events";
 
-const db = join(mkdtempSync(join(tmpdir(), "aab-test-")), "test.db");
-writeFileSync(db, "", { flag:"wx" });
-const env = {...process.env, DATABASE_URL: "file:"+db.replaceAll("\\","/"), AAB_LOCAL_CHAT: "1", AAB_DELIVERIES:join(db,"..","deliveries")};
-execFileSync(process.execPath, ["node_modules/prisma/build/index.js","db","push","--skip-generate"], {env});
+import {PrismaClient} from "@prisma/client";
+import {randomUUID} from "node:crypto";
+if(!process.env.BOARD_TEST_DATABASE_URL)throw Error("Set BOARD_TEST_DATABASE_URL to an isolated *_trial database");
+const url=new URL(process.env.BOARD_TEST_DATABASE_URL);
+if(!url.pathname.endsWith("_trial"))throw Error("Use a separate *_trial database");
+const schema="trial_"+randomUUID().replaceAll("-","");
+url.searchParams.set("schema",schema);
+mkdirSync(join(process.cwd(),'tmp'),{recursive:true});
+const env={...process.env,DATABASE_URL:url.href,AAB_LOCAL_CHAT:"1",AAB_DELIVERIES:realpathSync.native(mkdtempSync(join(process.cwd(),"tmp","dispatch-")))};
+execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env});
+const client=new PrismaClient({datasourceUrl:url.href});
+await client.project.create({data:{name:"test"}});
 const dispatch = process.argv.includes("--dispatch");
 if(dispatch)env.AAB_CLAUDE_BIN="aab-test-claude-stub";
-const app = spawn(process.execPath, [...(dispatch ? ["--require","./scripts/dispatch-fixture.cjs"] : []), "node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3318"],
+const app = spawn(process.execPath, [...(dispatch ? ["--require","./scripts/dispatch-fixture.cjs"] : []), "node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3329"],
   {env, stdio: ["ignore","pipe","inherit"], windowsHide:true});
-const base = "http://127.0.0.1:3318";
+const base = "http://127.0.0.1:3329";
 async function call(data, expected=200, origin=base) {
   const res = await fetch(base+"/api/chat", {method:"POST", headers:{"content-type":"application/json","x-board-chat":"1", origin},body:JSON.stringify(data)});
   const body = await res.json();
@@ -39,7 +46,7 @@ try {
   const {id:other} = await call({action:"room",name:"其他討論"});
   const model = health.models.find(n=>n==="gemma4:e4b") ?? health.models[0] ?? "local-test";
   const targets = [];
-  for (const [name,role,provider,source] of [["Mia","pm","ollama","Ollama · "+model],["Kai","engineer","codex","ChatGPT"],["Luna","qa","ollama","Ollama · "+model],["Alex","reviewer","claude","Claude"]]) {
+  for (const [name,role,provider,source] of [["Mia","pm","ollama","Ollama · "+model+" @ "+health.ollamaHost],["Kai","engineer","codex","ChatGPT"],["Luna","qa","ollama","Ollama · "+model+" @ "+health.ollamaHost],["Alex","reviewer","claude","Claude"]]) {
     const {id} = await call({action:"member", name, roles:[role],provider,model:provider==="ollama"?model:"",status:"active",notes:""});
     targets.push({id,source});
   }
@@ -83,8 +90,9 @@ try {
     assert.equal(parts.map(e=>e.delta).join(""),result.body);
     assert.ok(!JSON.stringify(parts).includes("不公開"));
     assert.equal((await call(input)).id,result.id);
+    await (await import("./test-ollama-hosts.mjs")).testHosts(call,testRoom,targets,health.ollamaHost);
     const testState=await call({action:"load",roomId:testRoom});
-    assert.equal(testState.messages.length,2);
+    assert.equal(testState.messages.length,6);
     const updatedAt=testState.rooms.find(r=>r.id===testRoom).updatedAt;
     await call({action:"archiveRoom",roomId:testRoom,updatedAt});
     const archived=(await call({action:"load",roomId:testRoom})).archives.find(r=>r.id===testRoom);
@@ -111,6 +119,10 @@ try {
     if(route==="/worker") assert.match(html,/aria-expanded="true" aria-controls="more-tools"/);
   }
   console.log("Shared workspace, deep links and report filters passed");
+  if(dispatch){
+    await (await import("./check-project.mjs")).checkProject(call,base,state);
+    await (await import("./check-inquiry.mjs")).checkInquiry(call);
+  }
   const find = (rooms,id)=>rooms.find(room=>room.id===id);
   const manage = (action,room,expected=200,confirmId=room.id) =>
     call({action,roomId:room.id,updatedAt:room.updatedAt,confirmId},expected);
@@ -160,4 +172,6 @@ try {
   console.log("Chat smoke test passed");
 } finally {
   app.kill();
+  await client.$executeRawUnsafe('DROP SCHEMA "'+schema+'" CASCADE');
+  await client.$disconnect();
 }

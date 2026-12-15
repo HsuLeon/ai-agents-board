@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import Link from "next/link";
 import { ClipboardCheck, FileText, MessageSquareText } from "lucide-react";
 import { DispatchNote, ReportText } from "@/components/rich-text";
@@ -9,10 +10,11 @@ import { formatDateTime } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
 
-export default async function ReportsPage({searchParams}:{searchParams:Promise<{type?:string}>}) {
+export default async function ReportsPage({searchParams}:{searchParams:Promise<{type?:string;project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
   const [tasks,agents,links,query]=await Promise.all([
-    listTasks(), listAgents(),
-    prisma.task.findMany({where:{roomId:{not:null}},select:{id:true,roomId:true}}), searchParams
+    listTasks(projectId), listAgents(projectId),
+    prisma.task.findMany({where:{projectId,roomId:{not:null}},select:{id:true,roomId:true}}), searchParams
   ]);
   const rooms=new Map(links.map(t=>[t.id,t.roomId]));
   const reports=tasks.flatMap(task=>[...task.qaReports,...task.acceptanceReports].map(report=>({
@@ -30,7 +32,7 @@ export default async function ReportsPage({searchParams}:{searchParams:Promise<{
       </div>
     </section>
     <nav className="section-tabs" aria-label="篩選報告">
-      {tabs.map(([value,title])=><Link key={value} href={value==="all"?"/reports":"/reports?type="+value}
+      {tabs.map(([value,title])=><Link key={value} href={"/reports?project="+projectId+(value==="all"?"":"&type="+value)}
         aria-current={value===filter?"page":undefined}>
         {title}<span>{value==="all"?reports.length:reports.filter(r=>r.kind===value).length}</span>
       </Link>)}

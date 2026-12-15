@@ -60,7 +60,7 @@ Recommended MVP posture:
 - Allow inbound TCP only on the app port, for example `3000`.
 - Scope the rule to the private LAN subnet, for example `192.168.1.0/24`.
 - Do not expose the app to the public internet.
-- Do not expose Prisma SQLite files through file shares.
+- Keep PostgreSQL on loopback. Do not share database credentials, backups or legacy SQLite files.
 - Keep agent tokens out of screenshots, chat logs, and source control.
 
 ## Agent Token Setup

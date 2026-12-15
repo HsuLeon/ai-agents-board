@@ -75,7 +75,7 @@ export function MentionInput({placeholder,input, value, setValue, ready, readOnl
       {options.map((m,i) => <button key={m.id} id={"mention-"+i} tabIndex={-1}
         role="option" aria-selected={i===active} onMouseDown={e=>e.preventDefault()}
         onClick={() => insert(m.name)}>
-        @{m.name}<small>{m.hint}</small>
+        <span title={"@"+m.name}>@{m.name}</span><small>{m.hint}</small>
       </button>)}
     </div>}
   </div>;

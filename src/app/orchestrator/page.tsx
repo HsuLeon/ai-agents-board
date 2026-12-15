@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import { revalidatePath } from "next/cache";
 import Link from "next/link";
@@ -6,18 +7,19 @@ import { StatusPill } from "@/components/status-pill";
 
 export const dynamic = "force-dynamic";
 
-async function dispatchAction() {
+async function dispatchAction(projectId:string) {
   "use server";
 
-  await dispatchTasks();
+  await dispatchTasks(projectId);
   revalidatePath("/orchestrator");
   revalidatePath("/board");
   revalidatePath("/blocked");
   revalidatePath("/");
 }
 
-export default async function OrchestratorPage() {
-  const [candidates, workloads] = await Promise.all([listDispatchCandidates(), getAgentWorkloads()]);
+export default async function OrchestratorPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+  const [candidates, workloads] = await Promise.all([listDispatchCandidates(projectId), getAgentWorkloads(projectId)]);
 
   return (
     <>
@@ -26,7 +28,7 @@ export default async function OrchestratorPage() {
           <h1>任務調度</h1>
           <p>依照負責角色，將尚未指派的任務分配給已啟用的成員。執行端負責確認、認領及定期回報進度。</p>
         </div>
-        <form action={dispatchAction}>
+        <form action={dispatchAction.bind(null,projectId)}>
           <button className="button primary" type="submit">
             立即派工
           </button>

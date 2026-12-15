@@ -1,3 +1,5 @@
+import {latest as coordination} from "./coordination-store";
+import {isActive as coordinating} from "./coordination";
 import {policy} from "./agent-memory";
 import {z} from "zod";
 import {open} from "node:fs/promises";
@@ -108,6 +110,7 @@ async function run(data:Input,team:Member[],signal:AbortSignal) {
     const flow:Flow|undefined=job?JSON.parse(job.content):undefined;
     const now=await tx.chatRoom.findUnique({where:{id:roomId}});
     if(!now||now.name.startsWith(archivePrefix)||(cfg.space?.version??"")!==version)return fail("討論串已變更，請重新確認。");
+    if(coordinating(await coordination(roomId,tx)))return fail("請先完成或停止協調。");
     if(command==="bind"||command==="detach"){
       if(flow&&!["done","cancelled"].includes(flow.phase) || cfg.changes.some(c=>!c.reverted&&!c.applied))
         return fail("請先結束派工或處理待確認的修改。");

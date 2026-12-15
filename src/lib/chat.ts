@@ -5,10 +5,18 @@ export type Source = keyof typeof sources;
 export const roles: Record<AgentRole, string> = {
   pm: "PM", engineer: "Engineer", qa: "QA", reviewer: "Reviewer", observer: "Observer"
 };
-export type Member = Pick<Agent, "id" | "name" | "model" | "roles" | "notes" | "status" | "capabilities"> & { provider: Source };
+export type Member = Pick<Agent, "id" | "name" | "model" | "ollamaHost" | "roles" | "notes" | "status" | "capabilities"> & { provider: Source };
 export type Catalog = { defaultModel?:string; options:{value:string; label:string}[] };
-export type Health = { codex: boolean; claude: boolean; models: string[]; ollamaHost?: string; ollamaReachable?: boolean };
+export type OllamaConnection={ollamaHost:string;ollamaReachable:boolean;models:string[]};
+export type Health = { hosts?:OllamaConnection[]; codex: boolean; claude: boolean; models: string[]; ollamaHost?: string; ollamaReachable?: boolean };
+export type ReplyEvent = {
+  at?:number;
+  label:string;
+  detail?:string;
+  model?:string;
+};
 export type Message = {
+  replyLog?:ReplyEvent[];
   id: number; agentId: string | null; author: string; source: string | null;
   role: AgentRole | null; body: string; createdAt: string; targets: string; replyTo: number | null;
 };
@@ -18,7 +26,12 @@ export type RoomSummary = {
   updatedAt: string;
   _count: {messages: number; tasks: number};
 };
+export type ProjectSummary={id:string;name:string;archived:boolean;revision:number};
 export type Discussion = {
+  projects?:ProjectSummary[];
+  project?:ProjectSummary & {roots:string[];investigate:boolean};
+  coordination?:import("./coordination").Coordination|null;
+  coordinationHistory?:import("./coordination").Coordination[];
   sharing?:import("./agent-memory").Policy;
   meeting?: import("./meeting").Meeting | null;
   workspace?: import("./space-store").SpaceInfo;
@@ -34,12 +47,14 @@ export type Discussion = {
 
 export function available(agent: Member, health: Health) {
   return agent.status === "active" && (agent.provider === "ollama"
-    ? health.models.includes(agent.model ?? "") : health[agent.provider]);
+    ? !!(health.hosts?.find(h=>h.ollamaHost===agent.ollamaHost)?.models ?? (health.hosts?[]:health.models)).includes(agent.model ?? "") : health[agent.provider]);
 }
 export function replyLabel(agent:Member,reported?:string) {
+  if(agent.provider==="ollama")return sourceLabel({...agent,model:reported||agent.model});
   return reported ? [sources[agent.provider],reported].join(" · ") :
-    sourceLabel(agent)+(agent.provider==="ollama" ? "" : agent.model ? "（指定）" : " · CLI 自動");
+    sourceLabel(agent)+(agent.model ? "（指定）" : " · CLI 自動");
 }
 export function sourceLabel(agent: Member) {
-  return [sources[agent.provider], agent.model].filter(Boolean).join(" · ");
+  const label=[sources[agent.provider], agent.model].filter(Boolean).join(" · ");
+  return agent.provider==="ollama"&&agent.ollamaHost ? label+" @ "+agent.ollamaHost : label;
 }

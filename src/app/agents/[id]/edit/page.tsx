@@ -1,5 +1,6 @@
 import { label, systemText } from "@/lib/ui-text";
 import { formatDateTime } from "@/lib/activity";
+import {hostSettings} from "@/lib/admin-ollama";
 import { boardCapabilities } from "@/lib/dispatch";
 import { AdminModel, AdminRoles } from "@/components/model-settings";
 import { notFound, redirect } from "next/navigation";
@@ -56,6 +57,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
       status: String(formData.get("status") ?? "active") as AgentStatus,
       roles: selectedRoles.length > 0 ? selectedRoles : ["observer"],
       capabilities: [...new Set(lines(formData.get("capabilities")).filter(c=>!c.startsWith("board:"))),
+        ...await hostSettings(formData,await getAgent(id)),
         ...boardCapabilities(String(formData.get("toolMode")),checkedValues(formData,"tools"))],
       maxConcurrentTasks: Number(formData.get("maxConcurrentTasks") ?? 1),
       notes: optionalString(formData.get("notes"))
@@ -150,7 +152,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
             </div>
 
             <div className="grid-two">
-              <AdminModel providers={providers} initial={agent.provider} model={agent.model}/>
+              <AdminModel providers={providers} initial={agent.provider} model={agent.model} host={agent.ollamaHost}/>
               <div className="field">
                 <label htmlFor="status">狀態</label>
                 <select id="status" name="status" defaultValue={agent.status}>

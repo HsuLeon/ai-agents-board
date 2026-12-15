@@ -29,10 +29,12 @@ export type AgentWorkStatus =
   | "failed";
 
 export type Agent = {
+  projectId?:string; projectMemberId?:string;
   id: string;
   name: string;
   provider: AgentProvider;
   model?: string;
+  ollamaHost?: string;
   status: AgentStatus;
   roles: AgentRole[];
   capabilities: string[];
@@ -166,6 +168,7 @@ export type TaskTransition = {
 };
 
 export type Task = {
+  projectId?:string;
   id: string;
   title: string;
   status: TaskStatus;

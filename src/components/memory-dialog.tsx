@@ -65,7 +65,7 @@ export function MemoryDialog({close,sync}:{close:()=>void;sync:(id:string)=>void
       </label>
       {locked?<small>此工作區或討論串限定地端，無法放寬。</small>:selected?<div className="source-info">
         <small>直接提問只送出成員名稱、本次訊息（含貼上的內容）與該成員下方的核准文字。聊天紀錄、角色指示、筆記、任務和檔案不會自動附上。未讀資料請先用地端模型完成。</small>
-        <label><input type="checkbox" checked={profile.rounds} onChange={e=>set({...profile,rounds:e.target.checked})}/> 另外允許雲端參與自動討論</label>
+        <label><input type="checkbox" checked={profile.rounds} onChange={e=>set({...profile,rounds:e.target.checked})}/> 另外允許雲端參與自動討論與主持人協調</label>
         {profile.rounds&&<small>會傳送需求、補充、與會名單、各輪發言、方案及表決。發言可能引用程式碼，請確認可分享。</small>}
       </div>:<small>{profile.mode==="full"?"受邀雲端成員可使用本串對話、需求、角色指示、個人記憶、工作區檔案和任務資料。":"本串不呼叫 ChatGPT 或 Claude。可隨時收緊設定，工作區原有地端限制仍優先。"}</small>}
       {agent&&<>

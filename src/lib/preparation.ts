@@ -137,9 +137,10 @@ export async function prepareStep(m:Meeting,signal:AbortSignal,save:Save):Promis
     if(a.provider!=="ollama"&&next.readingCalls-next.localReadingCalls>=next.settings.readingLimit){
       blockedCloud=true;continue;
     }
-    if(providers.has(a.provider))continue;
+    const service=a.provider==="ollama"?"ollama:"+a.ollamaHost:a.provider;
+    if(providers.has(service))continue;
     if(a.provider==="ollama")next.localReadingCalls++;
-    providers.add(a.provider);
+    providers.add(service);
     r.active=remaining(s,r);r.started=Date.now();delete r.error;
     work.push({i,member:a});next.readingCalls++;
   }

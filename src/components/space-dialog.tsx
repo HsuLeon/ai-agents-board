@@ -68,7 +68,7 @@ export function SpaceDialog({initial,close,control,busy}:{initial:Tab;close:()=>
   const {board,load,health,draft,setDraft}=useWorkspace();
   const {roomId,flow,meeting:m,workspace:info}=board;
   const s=info?.space;
-  const [scope,setScope]=useState<Scope>(s?.scope??{roots:[empty],depth:"focus",keywords:"",exclude:[]});
+  const [scope,setScope]=useState<Scope>(s?.scope??{roots:board.project?.roots.length?board.project.roots.map(path=>({...empty,path})):[empty],depth:"focus",keywords:"",exclude:[]});
   const [tab,select]=useState<Tab>(initial);
   const [preview,show]=useState<Space>();
   const [waiting,wait]=useState(false);
@@ -197,7 +197,7 @@ export function SpaceDialog({initial,close,control,busy}:{initial:Tab;close:()=>
           {(shown.local||info?.restricted)&&board.members.some(a=>a.status==="active"&&a.provider!=="ollama")&&
             <small className="local-warning">僅限地端，{board.members.filter(a=>a.status==="active"&&a.provider!=="ollama").map(a=>a.name).join("、")} 無法讀取或參與本串派工。{!info?.restricted&&"若要邀請他們，請先確認所有資料都可分享，再取消各來源的地端限制並重新掃描。"}</small>}
           {shown.scope.depth==="focus"&&shown.files.length===1&&!shown.files[0].relative&&shown.files[0].name.startsWith("目錄與資產")&&<small className="local-warning">只有目錄或資產索引，沒有文字內容。請調整路徑或關鍵字。</small>}
-          <small>每位預計 {shown.batches.length+1} 次模型呼叫，含就緒報告。快照與筆記儲存在本機 SQLite。</small>
+          <small>每位預計 {shown.batches.length+1} 次模型呼叫，含就緒報告。快照與筆記儲存在本機 PostgreSQL。</small>
           {!!shown.errors.length&&<div className="error-list">有 {shown.errors.length} 個來源無法讀取。請檢查權限、格式、大小或文字層，或明確排除後重新掃描。
             {shown.errors.map((v,i)=><div key={i}>{v}</div>)}
             <button className="outline" disabled={waiting} onClick={()=>change({exclude:[...scope.exclude,...shown.errors]})}>排除以上錯誤項目</button></div>}

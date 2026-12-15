@@ -1,4 +1,5 @@
 "use client";
+import {ProjectMenu} from "./project-menu";
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -35,17 +36,18 @@ export function sectionFor(path:string) {
 }
 
 type RailProps = {
+  projectId?:string;
   rooms:RoomSummary[]; roomId:string; archives:number; archived:boolean; loading:boolean;
   busy:boolean; checking:boolean; online:number; close:()=>void;
   choose:ChooseRoom; create:()=>void; connect:()=>void; change:(id:string)=>void;
 };
-export function NavigationRail({rooms,roomId,archives:count,archived,loading,busy,checking,online,close,create,connect,change,choose}:RailProps) {
+export function NavigationRail({projectId,rooms,roomId,archives:count,archived,loading,busy,checking,online,close,create,connect,change,choose}:RailProps) {
   const path=usePathname();
   const [expanded,setExpanded]=useState<string>();
   const activeGroup=sectionFor(path).group;
   const link=([href,title,Icon]:Entry)=>{
     const current=matches(path,href) || (href==="/archives" && archived);
-    return <Link key={href} href={href} aria-current={current?"page":undefined} prefetch={false}
+    return <Link key={href} href={projectId&&["/agents","/board","/dashboard","/blocked","/questions","/reports","/watchdog","/worker","/orchestrator","/events"].includes(href)?href+"?project="+projectId:href} aria-current={current?"page":undefined} prefetch={false}
       className={href==="/archives"?"archive-nav":undefined}>
       <Icon/>{title}{href==="/archives" && <span>{count}</span>}
     </Link>;
@@ -67,6 +69,7 @@ export function NavigationRail({rooms,roomId,archives:count,archived,loading,bus
     }
   }}>
     <Link className="logo" href="/" title="返回專案聊天室"><span><MessageSquareText size={22} strokeWidth={2.2}/></span>AI Agents Board</Link>
+    <ProjectMenu disabled={loading||busy}/>
     <button className="new" onClick={create} disabled={busy || loading}><SquarePen size={17}/>新增討論串</button>
     <div className="rail-scroll">
       <nav aria-label="主選單">

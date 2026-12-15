@@ -51,7 +51,7 @@ MVP 暫不處理：
 - ORM: Prisma
 - Styling: Tailwind CSS 或專案既有樣式系統
 
-目前本機 MVP 先使用 Prisma + SQLite，讓專案不依賴外部 PostgreSQL 或 Docker 就能保存資料與驗證流程。之後若切換 PostgreSQL，需要把 Prisma datasource 改回 `postgresql`，並將目前以 `String` 保存的 enum / JSON 欄位調整為 PostgreSQL enum / Json。
+本機 MVP 使用 Prisma 與 PostgreSQL。新環境請依 README 執行 migrate deploy，讓專案隔離檢查與任務成員追蹤的觸發器一併建立。SQLite 僅用於舊版資料匯入。
 
 ## 5. 核心概念
 
@@ -569,7 +569,6 @@ MVP 可先實作手動觸發或簡單定時 job。
 
 ## 15. 待後續決策
 
-- 第一版資料庫開發環境使用 PostgreSQL 還是先 SQLite。
 - 是否需要 local-only 簡易登入保護。
 - Agent API 的 token 格式。
 - Artifact 是否只存 JSON/link，還是要支援檔案上傳。

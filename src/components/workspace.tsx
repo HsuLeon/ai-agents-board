@@ -51,13 +51,14 @@ function useWorkspaceState() {
     setDrafts(prev=>({...prev,[roomId]:typeof next==="function"?next(prev[roomId]??""):next}));
   }
 
-  async function load(id?: string, initial=false):Promise<void> {
+  async function load(id?: string, initial=false,projectId?:string):Promise<void> {
     const version = ++loadVersion.current;
-    const data = await api<Discussion>("load", {roomId:listing ? undefined : id || undefined,indexOnly:listing});
+    const data = await api<Discussion>("load", {roomId:id||undefined,projectId:id?undefined:projectId||board.project?.id||localStorage.getItem("board.project")||undefined,indexOnly:listing});
     if (version !== loadVersion.current) return;
     const viewingArchive = data.archives.some(r=>r.id===data.roomId);
     if (initial && viewingArchive) return load();
     setBoard(data);
+    if(data.project)localStorage.setItem("board.project",data.project.id);
     const url = new URL(location.href);
     const person = data.members.find(m=>m.id===url.searchParams.get("agent"));
     if(!listing && person) {
@@ -80,11 +81,18 @@ function useWorkspaceState() {
     await load(leaving ? undefined : roomId);
     return result.updatedAt;
   };
+  const healthVersion=useRef(0);
   async function refresh() {
+    const version=++healthVersion.current;
     setChecking(true);
-    try { setHealth(await api<Health>("health")); }
-    catch (e) {setError((e as Error).message);}
-    finally {setChecking(false);}
+    try {
+      const result=await api<Health>("health",{projectId:board.project?.id});
+      if(version===healthVersion.current)setHealth(result);
+    } catch (e) {
+      if(version===healthVersion.current)setError((e as Error).message);
+    } finally {
+      if(version===healthVersion.current)setChecking(false);
+    }
   }
   function open(state: DialogState) {
     setNav(false); setDialog(state);
@@ -99,12 +107,8 @@ function useWorkspaceState() {
     catch(e) {setError((e as Error).message); setLoading(false);}
   }
   async function save(data: Record<string, unknown>) {
-    if (data.action === "configureOllama") {
-      const connection = await api<Pick<Health,"models"|"ollamaHost"|"ollamaReachable">>("configureOllama", data);
-      setHealth(previous => ({...previous, ...connection}));
-      return;
-    }
-    const result = await api<{id:string}>(String(data.action), {roomId, ...data});
+    const result = await api<{id:string}>(String(data.action), {roomId,projectId:board.project?.id, ...data});
+    if(data.action==="member")void refresh();
     if (data.action === "room") await changeRoom(result.id);
     else await load(roomId);
     setDialog(undefined); setError("");
@@ -114,11 +118,22 @@ function useWorkspaceState() {
     setNav(false); setPanel(false); setDialog(undefined); confirm(undefined);
     setBusy(""); setError(""); setLoading(true);
     const urlRoom = new URL(location.href).searchParams.get("room");
-    load(urlRoom || localStorage.getItem("board.room") || undefined, !urlRoom)
+    const project=new URL(location.href).searchParams.get("project");
+    load(urlRoom || (listing||project?undefined:localStorage.getItem("board.room")) || undefined, !urlRoom,project||undefined)
       .catch(e=>{setError(e.message);setLoading(false);});
     return ()=>{loadVersion.current++;};
   },[path]);
-  useEffect(()=>{refresh();},[]);
+  useEffect(()=>{
+    setHealth({codex:false,claude:false,models:[]});
+    if(board.project?.id)void refresh();
+    return ()=>{healthVersion.current++;};
+  },[board.project?.id]);
+  useEffect(()=>{
+    if(!Object.values(drafts).some(text=>text.trim()))return;
+    const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=true};
+    window.addEventListener("beforeunload",warn);
+    return ()=>window.removeEventListener("beforeunload",warn);
+  },[drafts]);
   return {board,setBoard,load,loading,error,setError,health,checking,refresh,manageRoom,choose,confirmation,cancelRoom:()=>confirm(undefined),open,dialog,
     closeDialog:()=>setDialog(undefined),save,changeRoom,nav,setNav,panel,setPanel,fold,setFold,
     busy,setBusy,draft,setDraft};
@@ -137,14 +152,14 @@ export function Workspace({children}:{children:ReactNode}) {
   const management=!isChat && path!=="/archives";
   const state=useWorkspaceState();
   const {board,health,checking,loading,nav,setNav,panel,setPanel,fold,open,dialog,busy}=state;
-  const online=+health.codex + +health.claude + Number(health.models.length>0);
+  const online=+health.codex + +health.claude + Number(health.hosts?.some(h=>h.models.length>0)??false);
   const {Icon,name,group}=sectionFor(path);
   function dismiss() {setNav(false);setPanel(false);}
   return <Context.Provider value={state}>
     <div className={"studio"+(nav?" show-nav":"")+(isChat && panel?" show-panel":"")+(!isChat||fold?" folded":"")}
       onKeyDown={e=>{if(e.key==="Escape") dismiss();}}>
       {(nav || panel) && <button className="shade" aria-label="關閉側欄" onClick={dismiss}/>}
-      <NavigationRail rooms={board.rooms} roomId={isChat?board.roomId:""} archives={board.archives.length}
+      <NavigationRail projectId={board.project?.id} rooms={board.rooms} roomId={isChat?board.roomId:""} archives={board.archives.length}
         archived={isChat && board.archives.some(r=>r.id===board.roomId)}
         choose={state.choose} busy={!!busy} loading={loading} checking={checking} online={online} close={dismiss}
         create={()=>open({kind:"room"})} connect={()=>{open({kind:"health"});state.refresh();}} change={state.changeRoom}/>

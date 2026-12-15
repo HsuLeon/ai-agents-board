@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
@@ -45,12 +46,13 @@ function matchesStatus(question: TaskQuestion, status: string) {
 export default async function QuestionsPage({
   searchParams
 }: {
-  searchParams: Promise<{ status?: string; owner?: string }>;
+  searchParams: Promise<{ status?: string; owner?: string; project?: string }>;
 }) {
+  const projectId=(await activeProject((await searchParams).project)).id;
   const [{ status = "open", owner = "all" }, agents, tasks] = await Promise.all([
     searchParams,
-    listAgents(),
-    listTasks()
+    listAgents(projectId),
+    listTasks(projectId)
   ]);
 
   async function answerQuestionAction(formData: FormData) {
@@ -98,7 +100,7 @@ export default async function QuestionsPage({
   }, {});
 
   const filterHref = (next: { status?: string; owner?: string }) => {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({project:projectId});
     params.set("status", next.status ?? status);
     params.set("owner", next.owner ?? owner);
     return `/questions?${params.toString()}`;
@@ -112,7 +114,7 @@ export default async function QuestionsPage({
           <p>集中處理專案經理、工程師與測試人員之間的提問。需要釐清細節時，可直接詢問負責人。</p>
         </div>
         <div className="actions">
-          <Link className="button" href="/blocked">
+          <Link className="button" href={"/blocked?project="+projectId}>
             <Search size={16} />
             待處理事項
           </Link>

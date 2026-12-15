@@ -3,9 +3,8 @@ import { execFile, spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
-import { isIPv4 } from "node:net";
-import { randomUUID } from "node:crypto";
+import { mkdtemp, rmdir } from "node:fs/promises";
+import {checkedHost,legacyHost} from "./ollama-host";
 import { type Member, type Catalog, type Health, type Source } from "./chat";
 
 import {ollamaAnswer,type Progress} from "./reply-stream";
@@ -30,44 +29,15 @@ async function authorizeCloud(access:Access,signal:AbortSignal){
   }
 }
 
-const defaultOllamaHost = "127.0.0.1";
-const ollamaConfig = join(process.cwd(), ".aab-ollama-host");
-
-function isOllamaHost(host: string) {
-  if (host === defaultOllamaHost) return true;
-  if (!isIPv4(host)) return false;
-  const [first, second] = host.split(".").map(Number);
-  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168);
-}
-
-async function getOllamaHost() {
-  try {
-    const host = (await readFile(ollamaConfig, "utf8")).trim();
-    if (!isOllamaHost(host)) throw new Error("Ollama 主機設定無效。");
-    return host;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaultOllamaHost;
-    throw error;
-  }
-}
-
 function ollamaEndpoint(host: string, endpoint: "tags" | "chat") {
-  return "http://" + host + ":11434/api/" + endpoint;
+  return "http://" + checkedHost(host) + ":11434/api/" + endpoint;
 }
 
-export async function configureOllamaHost(input: string) {
-  const host = input.trim() || defaultOllamaHost;
-  if (!isOllamaHost(host)) throw new Error("請輸入區網 IPv4 位址，例如 192.168.1.50。本機請用 127.0.0.1。");
-  const connection = await installedModels(host);
-  if (!connection.ollamaReachable) throw new Error("無法連線到 " + host + ":11434，請確認 Ollama 已啟動且允許這台電腦連入。");
-  const temporary = ollamaConfig + "." + randomUUID();
-  try {
-    await writeFile(temporary, host + "\n", { flag: "wx" });
-    await rename(temporary, ollamaConfig);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+export async function testOllamaHost(input:string,model?:string){
+  const host=checkedHost(input.trim());
+  const connection=await installedModels(host);
+  if(!connection.ollamaReachable)throw Error("無法連線到 "+host+":11434，請檢查 IP 與 Ollama 服務。");
+  if(model&&!connection.models.includes(model))throw Error(host+" 沒有此模型，請重新測試並選擇模型。");
   return connection;
 }
 const localClaude = join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude");
@@ -172,34 +142,50 @@ async function installedModels(host: string) {
   }
 }
 
-export async function checkHealth(): Promise<Health> {
-  const [codex, claude, connection] = await Promise.all([
-    loggedIn("codex"), loggedIn("claude"), getOllamaHost().then(installedModels)
+export async function checkHealth(team:Member[]):Promise<Health>{
+  const addresses=new Set(team.filter(a=>a.provider==="ollama").map(a=>a.ollamaHost??legacyHost()));
+  if(!addresses.size)addresses.add(legacyHost());
+  const [codex,claude,hosts]=await Promise.all([
+    loggedIn("codex"),loggedIn("claude"),Promise.all([...addresses].map(installedModels))
   ]);
-  return {codex, claude, ...connection};
+  return {codex,claude,hosts,...hosts[0]};
 }
 
 export async function complete(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object, progress?:(event:Progress)=>void) {
   const {provider, model} = agent;
   if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new Error("模型名稱格式不正確。");
   if (provider === "ollama") {
-    const host = await getOllamaHost();
+    const host = checkedHost(agent.ollamaHost??legacyHost());
     const connection = await installedModels(host);
     if (!connection.ollamaReachable) throw new Error("無法連線到 Ollama 主機 " + host + ":11434。");
     if (!model || !connection.models.includes(model)) {
       throw new Error("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
     }
-    if(access.purpose==="question")return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress);
-    const response = await fetch(ollamaEndpoint(host, "chat"), {
-      redirect: "error",
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({model, format, stream: false, messages: [{role: "user", content: prompt}]}),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(240000)])
-    });
-    if (!response.ok) throw new Error("Ollama 回傳 HTTP "+response.status+"，請檢查模型和可用記憶體。");
-    const data=await response.json();
-    if(data.done_reason==="length")throw Error("Ollama 已達生成長度上限，回覆被截斷。");
-    return {body:String(data.message?.content ?? "").trim(), model:data.model || model};
+    if(access.purpose==="question"&&!format)return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress);
+    const timeout = AbortSignal.timeout(240000);
+    let data;
+    try {
+      const response = await fetch(ollamaEndpoint(host, "chat"), {
+        redirect: "error",
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({model, format, stream: false, messages: [{role: "user", content: prompt}]}),
+        signal: AbortSignal.any([signal, timeout])
+      });
+      if (!response.ok) throw new Error("Ollama 回傳 HTTP "+response.status+"，請檢查模型和可用記憶體。");
+      data = await response.json();
+    } catch (error) {
+      signal.throwIfAborted();
+      const label = "Ollama " + model + " @ " + host;
+      if (timeout.aborted || (error instanceof Error && error.name === "TimeoutError"))
+        throw Error(label + " 回覆逾時（等待上限 240 秒）。");
+      if (error instanceof SyntaxError) throw Error(label + " 回傳的 JSON 不完整或格式有誤。");
+      if (error instanceof TypeError) throw Error(label + " 連線中斷，請檢查主機與網路。");
+      throw error;
+    }
+    if (data?.done_reason === "length") throw Error("Ollama 已達生成長度上限，回覆被截斷。");
+    if (data?.done === false || typeof data?.message?.content !== "string")
+      throw Error("Ollama 未回傳完整的訊息，請重試。");
+    return {body:data.message.content.trim(), model:data.model || model};
   }
   if (!await loggedIn(provider)) throw new Error(provider === "codex"
     ? "請執行 codex login，使用 ChatGPT 登入。" : "請執行 claude auth login，使用 Claude 訂閱登入。");

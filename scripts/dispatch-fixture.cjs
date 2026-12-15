@@ -1,3 +1,40 @@
+async function coordinateReply(prompt){
+  const stage=prompt.split(" · ")[1];
+  const data=JSON.parse(prompt.split("\n")[3]);
+  const topic=data.協調目標;
+  if(topic==="timeout-case" && stage==="plan")throw new DOMException("test", "TimeoutError");
+  const actor=Number(prompt.match(/你是 (\d+) 號/)[1]);
+  if(topic.includes("CLOUD")&&/NEVER-SEND/.test(prompt))throw Error("private context exposed");
+  if(stage==="select"){
+    if(topic.includes("slow"))await new Promise(resolve=>setTimeout(resolve,1000));
+    if(topic.includes("retry-format")&&!prompt.includes("自動重試一次"))return {};
+    return {participants:data.成員.slice(0,topic.includes("subset")?3:4).map(m=>m.編號),
+      references:topic.includes("subset")?data.最近群組問答.slice(0,1):data.引用原文.map(m=>m.id),reason:"依發言選人"};
+  }
+  const evidence=data.引用原文.slice(0,1).map(m=>m.id);
+  if(topic.includes("CLOUD")&&data.共同閱讀紀錄)throw Error("private reading record exposed");
+  if(topic.includes("READING")){
+    const reading=data.共同閱讀紀錄;
+    if(!reading||!reading.分段目錄節錄.some(s=>s.includes("index.ts"))||
+      !reading.成員.some(m=>m.有同版報告)||!reading.成員.some(m=>!m.有同版報告)||
+      !prompt.includes("同版個人筆記節錄"))throw Error("missing reading context");
+  }
+  if(topic.includes("READING")&&stage!=="plan"&&!data.檢索結果)throw Error("missing shared evidence");
+  if(stage==="plan")return {evidence,investigator:2,terms:["oldValue","OLDVALUE","LiveOnlyMarker"],draft:"第一版",requests:[{target:2,question:"有何風險？"},{target:2,question:"有何對策？"}]};
+  if(stage==="exchange")return {text:"建議先測試 "+actor,requests:actor===2?[{target:3,question:"怎麼驗證？"}]:[]};
+  if(stage==="revise")return {evidence,draft:prompt.includes("建議先測試 3")?"加入驗證":"缺少意見",requests:[]};
+  if(stage==="confirm"){
+    if(data.前次紀錄.some(t=>t.立場&&t.輪===Number(prompt.match(/第 (\d+) 輪/)[1])))throw Error("votes exposed");
+    const dissent=topic.includes("dissent")&&actor===2;
+    const follow=dissent&&topic.includes("ask");
+    return {position:dissent?"conditional":"agree",reason:"先驗證相容性",
+      target:follow?3:0,question:follow?"測試涵蓋哪些平台？":""};
+  }
+  const rulings=Object.fromEntries(data.需要裁決.map(key=>[key,{action:"accept",reason:"納入相容性驗證"}]));
+  if(topic.includes("omit")&&!prompt.includes("自動重試一次"))return {resolution:"錯誤",reason:"缺項",risks:"無",next:"無",rulings:{},decisions:[]};
+  return {resolution:"先做原型",reason:"成本較低",risks:"需要驗證",next:"規劃相容性測試",rulings,
+    decisions:topic.includes("cost")?[{category:"cost",question:"是否核准採購測試設備？"}]:[]};
+}
 // Capture only the synthetic CLI used by the isolated test database.
 const cp=require("node:child_process");
 const originalExec=cp.execFile;
@@ -8,6 +45,8 @@ cp.execFile=function(file,args,options,cb){
   stdin.on("data",chunk=>input+=chunk);
   stdin.on("end",async()=>{
     if(args[0]==="auth")await new Promise(resolve=>setTimeout(resolve,500));
+    if(input.startsWith("自主判斷"))input=JSON.stringify({mode:"answer",text:input.includes("公用資訊")&&!input.includes("NEVER-SEND")?"雲端核准資料":"失敗"});
+    if(input.startsWith("主持人協調 · "))input=JSON.stringify(await coordinateReply(input));
     if(input.startsWith("會前準備 · 閱讀分段"))input=JSON.stringify(Object.fromEntries(JSON.parse(input.split("\n").at(-2)).map(x=>[x.id,"模擬閱讀"])));
     if(input.startsWith("會前準備 · 就緒報告"))input=JSON.stringify({summary:"摘要",findings:"具體發現",questions:"",ready:true});
     if(input.startsWith("團隊討論 · "))input=input.startsWith("團隊討論 · 獨立表決")
@@ -23,11 +62,27 @@ const originalFetch = global.fetch;
 let fail = true;
 let retryReport=true;
 global.fetch = async (url, init) => {
-  if (String(url).endsWith(":11434/api/tags")) return Response.json({models:[{name:"test-model"}]});
+  if(String(url).endsWith(":11434/api/tags")){
+    const host=new URL(url).hostname;
+    if(host==="10.0.0.9")return new Response("",{status:503});
+    const models=[{name:"test-model"}];
+    if(host==="192.168.10.25")models.push({name:"fixture"});
+    if(host==="192.168.10.24")models.push({name:"second-only"},{name:"fake-cloud"},{name:"remote",remote_host:"example"});
+    return Response.json({models});
+  }
   if (!String(url).endsWith(":11434/api/chat")) return originalFetch(url,init);
-  const prompt = JSON.parse(init.body).messages[0].content;
+  const body=JSON.parse(init.body);
+  if(body.model==="fixture")return (await import("./check-inquiry.mjs")).inquiryReply(body);
+  const prompt = body.messages[0].content;
+  if(prompt.startsWith("自主判斷")){
+    if(!JSON.parse(init.body).format||JSON.parse(init.body).stream)throw Error("missing schema");
+    const current=prompt.split("本次問題\n").at(-1).split("\n只輸出 JSON")[0];
+    const decision=current.includes("team-choice")?{mode:"coordinate",text:"需要交叉確認"}:{mode:"answer",text:"回答一次",reason:"已有足夠資訊"};
+    return Response.json({message:{content:current.includes("bad-intent")?"broken":JSON.stringify(decision)}});
+  }
+  if(prompt.startsWith("主持人協調 · "))return Response.json({message:{content:JSON.stringify(await coordinateReply(prompt))}});
   if(JSON.parse(init.body).stream){
-    const text=prompt.startsWith("會中提問 · ")?prompt.split("\n")[0]+" 已回答":"串流完成";
+    const text=prompt.includes("HOST-CHECK")?new URL(url).hostname:prompt.startsWith("會中提問 · ")?prompt.split("\n")[0]+" 已回答":"串流完成";
     const encoder=new TextEncoder();
     return new Response(new ReadableStream({
       async start(out){
@@ -43,6 +98,10 @@ global.fetch = async (url, init) => {
   if(prompt.startsWith("會中提問 · "))return Response.json({message:{content:prompt.split("\n")[0]+" 已回答"}});
   if(prompt.startsWith("會前準備 · ")) {
     const {format}=JSON.parse(init.body);
+    if(prompt.includes("hold-for-pause")){
+      init.signal.throwIfAborted();
+      await new Promise(resolve=>init.signal.addEventListener("abort",resolve,{once:true}));
+    }
     if(prompt.includes("delayed-reader"))await new Promise(resolve=>setTimeout(resolve,350));
     if(prompt.includes("reader-failure")&&prompt.includes("你是 ENGINEER"))return Response.json({message:{content:"{}"}});
     const report=prompt.startsWith("會前準備 · 就緒報告");

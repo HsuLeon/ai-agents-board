@@ -3,7 +3,7 @@ import { label } from "@/lib/ui-text";
 
 import { useEffect, useState } from "react";
 import { roleLabels } from "@/lib/ui-text";
-import type { Catalog } from "@/lib/chat";
+import type { Catalog,OllamaConnection } from "@/lib/chat";
 import { toolMode, toolNames, toolsFor } from "@/lib/dispatch";
 
 export function ModelPicker({provider,current,local}:{provider:string;current?:string;local?:string[]}) {
@@ -11,15 +11,14 @@ export function ModelPicker({provider,current,local}:{provider:string;current?:s
   const [value,setValue]=useState(current??"");
   const cloud=provider==="codex" || provider==="claude";
   useEffect(()=>{
-    if (!cloud && (provider!=="ollama" || local)) return;
+    if (!cloud) return;
     const abort=new AbortController();
     fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json","X-Board-Chat":"1"},
-      body:JSON.stringify({action:cloud?"catalog":"health",provider}),signal:abort.signal})
-      .then(res=>res.json()).then(data=>setCatalog(cloud && data.options ? data :
-        {options:(data.models??[]).map((m:string)=>({value:m,label:m}))}))
+      body:JSON.stringify({action:"catalog",provider}),signal:abort.signal})
+      .then(res=>res.json()).then(data=>setCatalog(data.options?data:{options:[]}))
       .catch(()=>{if(!abort.signal.aborted)setCatalog({options:[]});});
     return ()=>abort.abort();
-  },[provider,cloud,local]);
+  },[provider,cloud]);
   if (!cloud && provider!=="ollama") return <input id="model" name="model" defaultValue={current} maxLength={120}/>;
   const items=local && !cloud ? local.map(m=>({value:m,label:m})) : catalog?.options??[];
   const existing=current && !items.some(o=>o.value===current);
@@ -27,13 +26,62 @@ export function ModelPicker({provider,current,local}:{provider:string;current?:s
   return <>
     <select id="model" aria-label="模型" name={value==="*" ? undefined : "model"} value={value} required={!cloud}
       onChange={e=>setValue(e.target.value)}>
-      <option value="">{cloud?"自動選擇（"+hint+"）":"選擇本機模型"}</option>
+      <option value="">{cloud?"自動選擇（"+hint+"）":"選擇此主機上的模型"}</option>
       {existing && <option value={current}>{current}（已設定）</option>}
       {items.map(m=><option value={m.value} key={m.value}>{m.label}</option>)}
       {cloud && <option value="*">自行輸入模型 ID…</option>}
     </select>
     {value==="*" && <input name="model" aria-label="模型 ID" required maxLength={120} placeholder="輸入 CLI 支援的模型 ID"/>}
     {cloud && catalog && !items.length && <small>無法列出模型。可使用 CLI 預設或填入模型 ID。</small>}
+  </>;
+}
+
+export function OllamaPicker({initial,current,known=[]}:{initial?:string;current?:string;known?:OllamaConnection[]}){
+  const original=initial??known[0]?.ollamaHost??"127.0.0.1";
+  const [host,setHost]=useState(original);
+  const [attempt,retry]=useState(0);
+  const [result,show]=useState<OllamaConnection>();
+  const [error,fail]=useState("");
+  const [busy,wait]=useState(false);
+  const address=host.trim();
+  const connection=result?.ollamaHost===address?result:undefined;
+  useEffect(()=>{
+    if(!address)return;
+    const controller=new AbortController();
+    const timer=setTimeout(async()=>{
+      wait(true);
+      try{
+        const res=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json","X-Board-Chat":"1"},
+          body:JSON.stringify({action:"testOllama",host:address}),signal:controller.signal});
+        const data=await res.json();
+        if(!res.ok)throw Error(data.error||"無法讀取模型清單");
+        if(!controller.signal.aborted)show(data);
+      }catch(e){if(!controller.signal.aborted)fail((e as Error).message);}
+      finally{if(!controller.signal.aborted)wait(false);}
+    },400);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[address,attempt]);
+  function reset(){show(undefined);fail("");wait(false);}
+  const models=connection?.models??[];
+  return <>
+    <div className="field ollama-address">
+      <label htmlFor="ollamaHost">Ollama 主機 IP</label>
+      <div className="host-row">
+        <input id="ollamaHost" name="ollamaHost" value={host} required maxLength={15} list="ollama-hosts"
+          placeholder="例如 192.168.1.50" autoComplete="off" onChange={e=>{
+            if(e.target.value.trim()!==address)reset();
+            setHost(e.target.value);
+          }}/>
+        <datalist id="ollama-hosts">{known.map(h=><option key={h.ollamaHost} value={h.ollamaHost}/>)}</datalist>
+        <button type="button" className="outline" disabled={!address||busy} onClick={()=>{reset();retry(n=>n+1);}}>測試連線</button>
+      </div>
+      <small>只套用於此成員。請輸入可信任的區網 IPv4，本機用 127.0.0.1，連接埠為 11434。</small>
+      {error?<small role="alert">{error}</small>:<small role="status">{connection?
+        (models.length?"已連線 · "+models.length+" 個可用模型":"已連線，尚無可用的地端模型"):address?"正在讀取模型清單…":""}</small>}
+    </div>
+    <label className="field" htmlFor="model">模型
+      <ModelPicker key={address} provider="ollama" current={initial===address?current:undefined} local={models}/>
+    </label>
   </>;
 }
 
@@ -74,7 +122,7 @@ export function AdminRoles({caps,initial}:{caps:string[];initial:string[]}) {
   </>;
 }
 
-export function AdminModel({providers,initial,model}:{providers:string[];initial:string;model?:string}) {
+export function AdminModel({providers,initial,model,host}:{providers:string[];initial:string;model?:string;host?:string}) {
   const [provider,setProvider]=useState(initial);
   return <>
     <div className="field"><label htmlFor="provider">模型來源</label>
@@ -82,8 +130,8 @@ export function AdminModel({providers,initial,model}:{providers:string[];initial
         {providers.map(p=><option key={p} value={p}>{label(p)}</option>)}
       </select>
     </div>
-    <div className="field"><label htmlFor="model">模型</label>
+    {provider==="ollama"?<OllamaPicker initial={host} current={initial===provider?model:undefined}/>:<div className="field"><label htmlFor="model">模型</label>
       <ModelPicker key={provider} provider={provider} current={initial===provider?model:undefined}/>
-    </div>
+    </div>}
   </>;
 }

@@ -1,7 +1,11 @@
-import {ensureMemory,policy,remember,recall,personalContext} from "./agent-memory";
+import {research} from "./inquiry";
+import {legacyHost} from "./ollama-host";
+import {latest as coordination} from "./coordination-store";
+import {isActive as coordinating} from "./coordination";
+import {policy,remember,recall,personalContext} from "./agent-memory";
 import { after } from "next/server";
 import { prepare, prepareStep, inspectVersion } from "./preparation";
-import { info, restrictRoom, ensureSpaceTable } from "./space-store";
+import { info, restrictRoom } from "./space-store";
 import { canRead, readyBarrier } from "./space";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
@@ -29,24 +33,17 @@ const conflict=(error:string)=>Response.json({error},{status:409});
 const host=globalThis as typeof globalThis & {meetingJobs?:Map<string,AbortController>};
 const jobs=host.meetingJobs??=new Map<string,AbortController>();
 
-// Older SQLite installations predate this table. Add it without resetting or
-// synchronizing unrelated tables. New installations use schema.prisma.
-let initialized:Promise<unknown>|undefined;
-export async function ensureMeetingTable() {
-  initialized??=prisma.$executeRaw`CREATE TABLE IF NOT EXISTS "TeamDiscussion" (
-    "roomId" TEXT NOT NULL PRIMARY KEY, "revision" INTEGER NOT NULL, "content" TEXT NOT NULL,
-    CONSTRAINT "TeamDiscussion_roomId_fkey" FOREIGN KEY ("roomId") REFERENCES "ChatRoom" ("id") ON DELETE CASCADE ON UPDATE CASCADE
-  )`.catch(e=>{initialized=undefined;throw e;});
-  await initialized;
-  await ensureSpaceTable();
-  await ensureMemory();
-}
-
 const legacyRows=new WeakMap<Meeting,string>();
 export async function readMeeting(roomId:string,db:Prisma.TransactionClient=prisma) {
   const row=await db.teamDiscussion.findUnique({where:{roomId}});
   if(!row)return null;
   const m=JSON.parse(row.content) as Meeting;
+  for(const p of m.participants){
+    if(isLocalParticipant(p)&&!p.source.includes(" @ ")){
+      legacyRows.set(m,row.content);
+      p.source+=" @ "+legacyHost();
+    }
+  }
   if(m.readingCalls!==undefined){
     if(m.localCalls===undefined){
       legacyRows.set(m,row.content);
@@ -99,6 +96,7 @@ export async function record(tx:Prisma.TransactionClient,roomId:string,line:Reco
 // Compare and swap both the session and revision. Every action, including
 // stopping an in-flight request, invalidates its pending output.
 export async function persist(tx:Prisma.TransactionClient,prev:Meeting,next:Meeting,lines:RecordLine[]) {
+  if(prev.phase!=="running"&&coordinating(await coordination(prev.roomId,tx)))return null;
   next.revision=prev.revision+1;
   next.since=Date.now();
   const changed=await tx.teamDiscussion.updateMany({
@@ -153,6 +151,7 @@ export async function openMeeting(data:z.infer<typeof openSchema>,team:Member[])
   const result=await prisma.$transaction(async tx=>{
     const room=await tx.chatRoom.findUnique({where:{id:roomId}});
     const flow=await tx.taskArtifact.findUnique({where:{id:"auto:"+roomId}});
+    if(coordinating(await coordination(roomId,tx)))return null;
     const old=await readMeeting(roomId,tx);
     if(!room || room.name.startsWith(archivePrefix) || activeMeeting(old) ||
       (flow && !["done","cancelled"].includes(JSON.parse(flow.content).phase))) return null;
@@ -216,7 +215,8 @@ async function step(m:Meeting,signal:AbortSignal) {
     const notes=[limited?"":member.notes,memory?"個人記憶（僅供參考）"+memory:"",
       !limited&&claimed.prep?"我的會前筆記（僅供參考）"+Object.values(claimed.prep.readers[m.cursor].notes).join("\n").slice(0,7000):""].filter(Boolean).join("\n");
     const view=limited?{...claimed,prep:undefined,context:""}:claimed;
-    const {body,model}=await complete(agent,agenda(view,notes),signal,{roomId:m.roomId,purpose:"discussion",revision:sharing.revision},localFormat(claimed));
+    const evidence=claimed.participants.every(isLocalParticipant)&&["clarify","options","propose","critique","revise"].includes(m.stage)?await research(m.roomId,agent,m.topic+"\n"+m.brief,signal,sharing.revision):"";
+    const {body,model}=await complete(agent,agenda(view,notes)+evidence,signal,{roomId:m.roomId,purpose:"discussion",revision:sharing.revision},localFormat(claimed));
     if(signal.aborted) return null;
     const next=structuredClone(claimed);
     const output=applyAnswer(next,actor,body.slice(0,12000));
@@ -245,8 +245,9 @@ function schedule(initial:Meeting) {
   });
 }
 
-export async function controlMeeting(data:z.infer<typeof meetingSchema>):Promise<Response> {
+export async function controlMeeting(data:z.infer<typeof meetingSchema>,pauseRetries=2):Promise<Response> {
   const {command,text}=data;
+  if(coordinating(await coordination(data.roomId)))return conflict("請先完成或停止協調。");
   const prev=await readMeeting(data.roomId);
   if(!activeMeeting(prev) || prev.id!==data.id) return conflict("這次討論已結束。");
   if(prev.revision!==data.revision && !["cancel","pause","supplement"].includes(command)) return conflict("討論已更新，請重新確認。");
@@ -317,6 +318,9 @@ export async function controlMeeting(data:z.infer<typeof meetingSchema>):Promise
   if(command!=="replaceModel")lines.push({body:next.note||({beginDiscussion:"已確認開始討論。",keepVersion:"依你的決定沿用原快照。",replaceModel:"重新指定模型。",exclude:"調整名單。",proceed:"開始獨立提案。",resume:"繼續討論",continue:"再討論一輪並重新表決",extend:"已提高"+budget.label+"呼叫上限至 "+callBudget(next).limit,
     supplement:"已補充需求，重新釐清與提案，先前投票失效。"} as Record<string,string>)[command]});
   const saved=await save(prev,next,...lines);
+  // A reader may have saved a batch between readMeeting and save. Recheck the
+  // same meeting and its phase, without repeating any model call.
+  if(!saved&&command==="pause"&&pauseRetries>0)return controlMeeting(data,pauseRetries-1);
   if(!saved) return conflict("討論進度已改變，請再試一次。");
   jobs.get(prev.id)?.abort();
   if(saved.phase==="running") schedule(saved);

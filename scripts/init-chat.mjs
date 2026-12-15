@@ -2,8 +2,9 @@ import { PrismaClient } from "@prisma/client";
 
 const db = new PrismaClient();
 try {
+  const {id:projectId}=await db.project.findFirst({where:{archived:false}})??await db.project.create({data:{name:"我的專案"}});
   if (!(await db.chatRoom.count())) {
-    await db.chatRoom.create({ data: { name: "專案大廳" } });
+    await db.chatRoom.create({ data: { projectId,name: "專案大廳" } });
   }
   if (!(await db.agent.count())) {
     const models = await fetch("http://127.0.0.1:11434/api/tags", {
@@ -19,7 +20,7 @@ try {
     ];
     await db.$transaction(profiles.map(([name, role, provider]) =>
       db.agent.create({ data: {
-        name, provider, model: provider === "ollama" ? local : null,
+        projectId,name, provider, model: provider === "ollama" ? local : null,
         roles: { create: [{ role }] }
       } })
     ));

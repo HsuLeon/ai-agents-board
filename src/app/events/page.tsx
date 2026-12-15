@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { label, systemText } from "@/lib/ui-text";
 import Link from "next/link";
 import { BellRing } from "lucide-react";
@@ -6,8 +7,9 @@ import { formatDateTime } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
 
-export default async function AgentEventsPage() {
-  const events = await listAgentEvents({ limit: 100 });
+export default async function AgentEventsPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+  const events = await listAgentEvents({ projectId,limit: 100 });
 
   return (
     <>

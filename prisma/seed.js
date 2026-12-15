@@ -6,23 +6,11 @@ const now = new Date();
 const leaseUntil = new Date(now.getTime() + 30 * 60 * 1000);
 
 async function main() {
-  await prisma.acceptanceReport.deleteMany();
-  await prisma.qaReport.deleteMany();
-  await prisma.taskArtifact.deleteMany();
-  await prisma.taskTransition.deleteMany();
-  await prisma.taskLease.deleteMany();
-  await prisma.taskComment.deleteMany();
-  await prisma.taskDecision.deleteMany();
-  await prisma.taskQuestion.deleteMany();
-  await prisma.acceptanceCriteria.deleteMany();
-  await prisma.taskContext.deleteMany();
-  await prisma.task.deleteMany();
-  await prisma.agentCapability.deleteMany();
-  await prisma.agentRoleRecord.deleteMany();
-  await prisma.agent.deleteMany();
+  if(await prisma.project.count())throw Error("Seed requires an empty database");
+  const {id:projectId}=await prisma.project.create({data:{name:"測試專案"}});
 
   await prisma.agent.create({
-    data: {
+    data: {projectId,
       id: "agent-pm-01",
       name: "Claude PM",
       provider: "claude",
@@ -37,7 +25,7 @@ async function main() {
   });
 
   await prisma.agent.create({
-    data: {
+    data: {projectId,
       id: "agent-engineer-01",
       name: "Codex Engineer",
       provider: "codex",
@@ -58,7 +46,7 @@ async function main() {
   });
 
   await prisma.agent.create({
-    data: {
+    data: {projectId,
       id: "agent-qa-01",
       name: "OpenClaw QA",
       provider: "openclaw",
@@ -73,7 +61,7 @@ async function main() {
   });
 
   await prisma.task.create({
-    data: {
+    data: {projectId,
       id: "task-001",
       title: "建立 Agent 管理與能力模型",
       status: "development",
@@ -139,7 +127,7 @@ async function main() {
   });
 
   await prisma.task.create({
-    data: {
+    data: {projectId,
       id: "task-002",
       title: "定義工項狀態機與轉移規則",
       status: "qa",
@@ -167,7 +155,7 @@ async function main() {
   });
 
   await prisma.task.create({
-    data: {
+    data: {projectId,
       id: "task-003",
       title: "確認 Agent API token 策略",
       status: "blocked",
@@ -203,7 +191,7 @@ async function main() {
   });
 
   await prisma.task.create({
-    data: {
+    data: {projectId,
       id: "task-004",
       title: "Dispatch unowned engineer task",
       status: "discussion",

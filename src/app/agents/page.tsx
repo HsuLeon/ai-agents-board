@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { BotFace } from "@/components/chat-bots";
 import { label } from "@/lib/ui-text";
 import { formatDateTime } from "@/lib/activity";
@@ -7,8 +8,10 @@ import { listAgents, listTasks } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export default async function AgentsPage() {
-  const [agents, tasks] = await Promise.all([listAgents(), listTasks()]);
+export default async function AgentsPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+
+  const [agents, tasks] = await Promise.all([listAgents(projectId), listTasks(projectId)]);
 
   return (
     <>
@@ -17,7 +20,7 @@ export default async function AgentsPage() {
           <h1>成員管理</h1>
           <p>設定模型來源、角色、工具權限、啟用狀態及可同時執行的任務數。</p>
         </div>
-        <Link className="button primary" href="/agents/new">
+        <Link className="button primary" href={"/agents/new"+(projectId?"?project="+projectId:"")}>
           <Plus size={16} />
           新增成員
         </Link>
@@ -33,7 +36,7 @@ export default async function AgentsPage() {
               <div className="agent-name">
                 <span className={"avatar "+agent.roles[0]}><BotFace role={agent.roles[0]} size={34}/></span>
                 <div><h2>{agent.name}</h2>
-                  <p className="muted">{label(agent.provider)} {agent.model || (["claude","codex"].includes(agent.provider) ? "· 自動選擇":"")}</p>
+                  <p className="muted">{label(agent.provider)} {agent.provider==="ollama"&&agent.ollamaHost} {agent.model || (["claude","codex"].includes(agent.provider) ? "· 自動選擇":"")}</p>
                 </div>
               </div>
               <div className="stack">
@@ -62,7 +65,7 @@ export default async function AgentsPage() {
                 <span className="muted">負責 {ownedTasks.length} 項任務</span>
               </div>
               <div className="stack agent-actions">
-                {["codex","claude","ollama"].includes(agent.provider) && <Link className="button primary" href={"/?agent="+agent.id}>模型與工具權限</Link>}
+                {["codex","claude","ollama"].includes(agent.provider) && <Link className="button primary" href={"/?agent="+agent.id+"&project="+agent.projectId}>模型與工具權限</Link>}
                 <Link className="button" href={`/agents/${agent.id}/edit`}>
                   編輯與連線
                 </Link>

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdir,mkdtemp,readFile,writeFile,symlink} from "node:fs/promises";
+import {mkdir,mkdtemp,readFile,writeFile,symlink,unlink} from "node:fs/promises";
 import {randomUUID} from "node:crypto";
 import {join,resolve} from "node:path";
 import {setTimeout as wait} from "node:timers/promises";
@@ -222,6 +222,35 @@ export async function testSpace(call,roster) {
   assert.equal(pendingReport.report,"");
   assert.ok(pendingReport.notes.length);
   assert.equal(missing.prep.readers.filter(r=>r.report).length,3);
+  await writeFile(join(dir,"new.cpp"),"// test\nvoid LiveOnlyMarker() {}\n");
+  await writeFile(join(dir,".hidden.cpp"),"LiveOnlyMarker");
+  await writeFile(join(dir,"unsafe.h"),'password="test-fixture-only"; // LiveOnlyMarker');
+  await writeFile(join(parent,"external","outside.h"),"LiveOnlyMarker");
+  await call({action:"coordinate",command:"start",trigger:"manual",roomId,version,meetingId:missing.id,
+    host:roster.pm,topic:"READING",policyRevision:(await load()).sharing.revision});
+  const coordinated=await until(b=>b.coordination?.phase==="done"||b.coordination?.phase==="paused");
+  assert.equal(coordinated.coordination.phase,"done",coordinated.coordination.note);
+  assert.equal(coordinated.coordination.reading.readers.filter(r=>r.report).length,3);
+  assert.equal(coordinated.coordination.reading.readers[1].count,preview.segments.length);
+  assert.deepEqual(coordinated.meeting,missing);
+  assert.deepEqual(coordinated.coordination.investigation.result.matches.map(m=>m.count),[1,0]);
+  await call({action:"coordinate",command:"start",trigger:"manual",roomId,version,meetingId:missing.id,liveSearch:true,
+    host:roster.pm,topic:"READING live",policyRevision:coordinated.sharing.revision});
+  const live=await until(b=>b.coordination?.phase==="done"||b.coordination?.phase==="paused");
+  assert.equal(live.coordination.phase,"done",live.coordination.note);
+  assert.equal(live.coordination.cloud,0);
+  const job=live.coordination.investigation;
+  assert.equal(live.coordination.members[job.target-1].id,roster.engineer.id);
+  assert.deepEqual(job.result.matches.map(m=>m.count),[1,1]);
+  assert.equal(job.result.matches[1].lines[0].line,2);
+  assert.ok(job.result.matches[1].lines[0].file.endsWith("new.cpp"));
+  assert.equal(live.coordination.turns.filter(t=>t.stage==="exchange"&&t.actor===2).length,1);
+  assert.deepEqual(live.meeting,missing);
+  assert.equal(await readFile(src,"utf8"),original);
+  console.log("Read-only delegation, snapshot vs disk, secrets, links and repeated terms passed");
+  await unlink(join(dir,"new.cpp"));
+  await unlink(join(dir,".hidden.cpp"));
+  await unlink(join(dir,"unsafe.h"));
   await call(control(missing,"resume"));
   const recovered=(await until(b=>b.meeting.phase==="prepared")).meeting;
   assert.equal(recovered.readingCalls,missing.readingCalls+1);
@@ -240,7 +269,24 @@ export async function testSpace(call,roster) {
   await call(control((await load()).meeting,"resume"));
   assert.equal((await until(b=>b.meeting.phase==="prepared")).meeting.participants.length,3);
   await call(control((await load()).meeting,"cancel"));
-  await call(start("delayed-reader"));
+  const switchHost=ollamaHost=>call({action:"member",roomId,id:roster.engineer.id,name:"ENGINEER",
+    status:"active",roles:["engineer"],model:"test-model",notes:"",provider:"ollama",ollamaHost});
+  const secondHost="192.168.10.24";
+  await switchHost(secondHost);
+  await call({...start("delayed-reader multi-host"),participants:participants.map(a=>
+    a.id===roster.engineer.id?{...a,source:"Ollama · test-model @ "+secondHost}:a)});
+  const paired=(await until(b=>b.meeting.prep.readers.some(r=>r.active))).meeting;
+  assert.equal(paired.prep.readers.filter(r=>r.active).length,2);
+  assert.ok(paired.prep.readers[1].active);
+  await call(control(paired,"pause"));
+  const beforeSwitch=(await load()).meeting;
+  await switchHost(roster.engineer.source.split(" @ ")[1]);
+  const switched=(await load()).meeting;
+  assert.deepEqual(switched.prep,beforeSwitch.prep);
+  assert.equal(switched.participants[1].source,roster.engineer.source);
+  await call(control(switched,"cancel"));
+  console.log("Parallel reading on distinct hosts and paused host handoff passed");
+  await call(start("hold-for-pause"));
   const reading=(await until(b=>b.meeting.readingCalls>0)).meeting;
   const ask={action:"send",roomId,meetingId:reading.id,version,targets:[roster.engineer],body:"@ENGINEER 請解釋"};
   await call({...ask,targets:[{id:cloud.id,source:"Claude"}]},409);
@@ -250,10 +296,12 @@ export async function testSpace(call,roster) {
   assert.equal(answer.body,"會中提問 · ENGINEER 已回答");
   assert.equal((await load()).meeting.topic,reading.topic);
   await call(control(reading,"pause"));
+  const savedReaders=(await load()).meeting.prep.readers;
+  assert.ok(savedReaders.every(r=>!r.report&&!r.active));
   await wait(500);
   const paused=(await load()).meeting;
   assert.equal(paused.phase,"paused");
-  assert.equal(paused.prep.readers.filter(r=>r.report).length,0);
+  assert.deepEqual(paused.prep.readers,savedReaders);
   await call(control(paused,"cancel"));
 
   await call(start("project investigation"));

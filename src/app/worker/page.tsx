@@ -1,10 +1,12 @@
+import {activeProject} from "@/lib/projects";
 import { WorkerConsole } from "@/components/worker-console";
 import { listAgents, listTasks } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export default async function WorkerPage() {
-  const [agents, tasks] = await Promise.all([listAgents(), listTasks()]);
+export default async function WorkerPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+  const [agents, tasks] = await Promise.all([listAgents(projectId), listTasks(projectId)]);
 
   return (
     <>

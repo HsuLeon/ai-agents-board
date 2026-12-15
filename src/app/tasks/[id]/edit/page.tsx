@@ -10,11 +10,12 @@ const roles: Array<AgentRole | ""> = ["", "pm", "engineer", "qa", "reviewer", "o
 
 export default async function EditTaskPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const [task, agents] = await Promise.all([getTask(id), listAgents()]);
+  const task=await getTask(id);
   if (!task) {
     notFound();
   }
 
+  const agents=await listAgents(task.projectId);
   async function updateTaskAction(formData: FormData) {
     "use server";
 

@@ -9,6 +9,13 @@ const json = (schema: unknown, example?: unknown) => ({
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 
+const projectParam = {
+  name: "projectId",
+  in: "query",
+  description: "Defaults to the oldest active project. Unknown or archived projects return 404.",
+  schema: { type: "string" }
+};
+
 const taskIdParam = {
   name: "id",
   in: "path",
@@ -77,11 +84,12 @@ export const openApiSpec = {
   paths: {
     "/api/agents": {
       get: {
+        parameters: [projectParam],
         tags: ["Agent Admin"],
         summary: "List agents",
         responses: {
           "200": {
-            description: "All agents.",
+            description: "Agents in the selected project.",
             ...json({ type: "object", properties: { agents: { type: "array", items: ref("Agent") } } })
           }
         }
@@ -194,6 +202,7 @@ export const openApiSpec = {
     },
     "/api/agent-events": {
       get: {
+        parameters: [projectParam],
         tags: ["Agent Events"],
         summary: "List recent agent event outbox records",
         description: "Human/admin endpoint for inspecting RabbitMQ wake events and publish status.",
@@ -304,11 +313,12 @@ export const openApiSpec = {
     },
     "/api/tasks": {
       get: {
+        parameters: [projectParam],
         tags: ["Tasks"],
-        summary: "List all tasks",
+        summary: "List tasks in the selected project",
         description: "Human/admin read endpoint. Useful for dashboards and local worker testing.",
         responses: {
-          "200": { description: "All tasks.", ...json(ref("TaskListResponse")) }
+          "200": { description: "Tasks in the selected project.", ...json(ref("TaskListResponse")) }
         }
       },
       post: {
@@ -515,6 +525,7 @@ export const openApiSpec = {
     },
     "/api/orchestrator/dispatch": {
       post: {
+        parameters: [projectParam],
         tags: ["Automation"],
         summary: "Dispatch unowned role-based tasks",
         description: "Assigns active tasks with currentOwnerRole but no currentOwnerAgentId to matching active agents.",
@@ -525,6 +536,7 @@ export const openApiSpec = {
     },
     "/api/watchdog/scan": {
       post: {
+        parameters: [projectParam],
         tags: ["Automation"],
         summary: "Scan expired leases",
         description: "Marks tasks stalled when active leases have expired.",
@@ -577,6 +589,7 @@ export const openApiSpec = {
         type: "object",
         required: ["name", "provider", "roles"],
         properties: {
+          projectId: { type: "string" },
           name: { type: "string", example: "Codex Engineer" },
           model: { type: "string" },
           provider: { type: "string", enum: ["codex", "claude", "ollama", "openclaw", "manual", "other"] },
@@ -736,7 +749,7 @@ export const openApiSpec = {
       ProgressReport: { type: "object", properties: { id: { type: "string" }, agentId: { type: "string" }, workerStatus: ref("WorkerStatus"), summary: { type: "string" }, nextAction: { type: "string" }, needsResponse: { type: "boolean" }, expectedResponderRole: ref("AgentRole"), handoffReady: { type: "boolean" }, continuationPrompt: { type: "string" }, createdAt: { type: "string", format: "date-time" } } },
       QaReport: { type: "object", properties: { id: { type: "string" }, agentId: { type: "string" }, summary: { type: "string" }, checkedItems: { type: "array", items: { type: "string" } }, commandsRun: { type: "array", items: { type: "string" } }, issuesFound: { type: "array", items: { type: "string" } }, recommendation: { type: "string", enum: ["pass", "fail", "needs_human_review"] }, createdAt: { type: "string", format: "date-time" } } },
       AcceptanceReport: { type: "object", properties: { id: { type: "string" }, agentId: { type: "string" }, summary: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected", "needs_more_qa"] }, reason: { type: "string" }, createdAt: { type: "string", format: "date-time" } } },
-      CreateTaskRequest: { type: "object", required: ["title", "goal"], properties: { title: { type: "string" }, status: ref("TaskStatus"), priority: { type: "integer", minimum: 0, maximum: 100 }, currentOwnerAgentId: { type: "string" }, currentOwnerRole: ref("AgentRole"), goal: { type: "string" }, background: { type: "string" }, requirements: { type: "array", items: { type: "string" } }, constraints: { type: "array", items: { type: "string" } }, handoffNotes: { type: "array", items: { type: "string" } }, acceptanceCriteria: { type: "array", items: { type: "string" } } } },
+      CreateTaskRequest: { type: "object", required: ["title", "goal"], properties: { projectId: { type: "string" }, title: { type: "string" }, status: ref("TaskStatus"), priority: { type: "integer", minimum: 0, maximum: 100 }, currentOwnerAgentId: { type: "string" }, currentOwnerRole: ref("AgentRole"), goal: { type: "string" }, background: { type: "string" }, requirements: { type: "array", items: { type: "string" } }, constraints: { type: "array", items: { type: "string" } }, handoffNotes: { type: "array", items: { type: "string" } }, acceptanceCriteria: { type: "array", items: { type: "string" } } } },
       AcknowledgeRequest: { type: "object", properties: { understanding: { type: "string" }, plan: { type: "array", items: { type: "string" } }, confidence: { type: "number", minimum: 0, maximum: 1 }, blockers: { type: "array", items: { type: "string" } } } },
       HeartbeatRequest: { type: "object", properties: { note: { type: "string" } } },
       ProgressRequest: { type: "object", required: ["workerStatus", "summary"], properties: { workerStatus: ref("WorkerStatus"), summary: { type: "string" }, nextAction: { type: "string" }, needsResponse: { type: "boolean", default: false }, expectedResponderRole: ref("AgentRole"), handoffReady: { type: "boolean", default: false }, continuationPrompt: { type: "string" } } },

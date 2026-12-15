@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { label, stage } from "@/lib/ui-text";
 import { revalidatePath } from "next/cache";
 import Link from "next/link";
@@ -6,17 +7,18 @@ import { StatusPill } from "@/components/status-pill";
 
 export const dynamic = "force-dynamic";
 
-async function scanAction() {
+async function scanAction(projectId:string) {
   "use server";
 
-  await scanWatchdog();
+  await scanWatchdog(new Date(),projectId);
   revalidatePath("/watchdog");
   revalidatePath("/board");
   revalidatePath("/blocked");
 }
 
-export default async function WatchdogPage() {
-  const tasks = await listTasks();
+export default async function WatchdogPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+  const tasks = await listTasks(projectId);
   const stalledTasks = tasks.filter((task) => task.status === "stalled");
   const leaseBacklog = tasks.filter((task) =>
     task.leases.some((lease) => ["assigned", "acknowledged", "queued", "claimed", "in_progress"].includes(lease.status))
@@ -29,7 +31,7 @@ export default async function WatchdogPage() {
           <h1>逾時監控</h1>
           <p>檢查執行中的任務租約。租約逾期時，系統會將任務標記為停滯，並記錄原因與狀態變更。</p>
         </div>
-        <form action={scanAction}>
+        <form action={scanAction.bind(null,projectId)}>
           <button className="button primary" type="submit">
             立即掃描
           </button>

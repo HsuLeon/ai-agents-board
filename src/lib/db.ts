@@ -1,3 +1,5 @@
+import {activeProject} from "./projects";
+import {memberHost,hostPrefix} from "./ollama-host";
 import { prisma } from "./prisma";
 import { createHash, randomBytes } from "crypto";
 import type { Prisma } from "@prisma/client";
@@ -106,13 +108,14 @@ type PrismaAgent = Prisma.AgentGetPayload<typeof agentIncludeArgs>;
 
 function toAgent(agent: NonNullable<PrismaAgent>): Agent {
   return {
-    id: agent.id,
+    id: agent.id,projectId:agent.projectId,projectMemberId:agent.projectMemberId,
     name: agent.name,
     provider: agent.provider as AgentProvider,
     model: agent.model ?? undefined,
+    ollamaHost: agent.provider==="ollama"||agent.capabilities.some(c=>c.capability.startsWith(hostPrefix)) ? memberHost(agent.capabilities.map(c=>c.capability)) : undefined,
     status: agent.status as AgentStatus,
     roles: agent.roles.map((role) => role.role as AgentRole),
-    capabilities: agent.capabilities.map((capability) => capability.capability),
+    capabilities: agent.capabilities.map((capability) => capability.capability).filter(c=>!c.startsWith(hostPrefix)),
     maxConcurrentTasks: agent.maxConcurrentTasks,
     notes: agent.notes ?? undefined,
     hasApiToken: Boolean(agent.apiTokenHash),
@@ -149,7 +152,7 @@ function toTaskQuestion(question: PrismaTask["questions"][number]): TaskQuestion
 
 function toTask(task: NonNullable<PrismaTask>): Task {
   return {
-    id: task.id,
+    id: task.id,projectId:task.projectId,
     title: task.title,
     status: task.status as TaskStatus,
     priority: task.priority,
@@ -251,8 +254,9 @@ function toTask(task: NonNullable<PrismaTask>): Task {
   };
 }
 
-export async function listAgents() {
+export async function listAgents(projectId?:string) {
   const agents = await prisma.agent.findMany({
+    where:{projectId,project:{archived:false}},
     ...agentIncludeArgs,
     orderBy: { name: "asc" }
   });
@@ -260,6 +264,7 @@ export async function listAgents() {
 }
 
 export async function createAgent(params: {
+  projectId?:string;
   name: string;
   provider: AgentProvider;
   model?: string;
@@ -271,6 +276,7 @@ export async function createAgent(params: {
 }) {
   const agent = await prisma.agent.create({
     data: {
+      projectId:(await activeProject(params.projectId)).id,
       name: params.name,
       provider: params.provider,
       model: params.model || null,
@@ -303,11 +309,6 @@ export async function updateAgent(
     notes?: string;
   }
 ) {
-  await prisma.$transaction([
-    prisma.agentRoleRecord.deleteMany({ where: { agentId: id } }),
-    prisma.agentCapability.deleteMany({ where: { agentId: id } })
-  ]);
-
   const agent = await prisma.agent.update({
     where: { id },
     data: {
@@ -318,9 +319,11 @@ export async function updateAgent(
       maxConcurrentTasks: params.maxConcurrentTasks,
       notes: params.notes,
       roles: {
+        deleteMany:{},
         create: params.roles.map((role) => ({ role }))
       },
       capabilities: {
+        deleteMany:{},
         create: params.capabilities.map((capability) => ({ capability }))
       }
     },
@@ -339,13 +342,19 @@ export async function getAgent(id: string) {
   return agent ? toAgent(agent) : undefined;
 }
 
-export async function listAgentEvents(params: { agentId?: string; limit?: number } = {}) {
+export async function listAgentEvents(params: { projectId?:string; agentId?: string; limit?: number } = {}) {
+  const tasks = params.projectId && !params.agentId
+    ? await prisma.task.findMany({where: {projectId: params.projectId}, select: {id: true}})
+    : [];
   const events = await prisma.agentEvent.findMany({
     where: params.agentId
       ? {
           OR: [{ targetAgentId: params.agentId }, { targetAgent: { id: params.agentId } }]
         }
-      : undefined,
+      : params.projectId ? { OR: [
+          { targetAgent: { projectId: params.projectId } },
+          { targetAgentId: null, taskId: { in: tasks.map(task => task.id) } }
+        ] } : undefined,
     orderBy: { createdAt: "desc" },
     take: params.limit ?? 50
   });
@@ -361,7 +370,8 @@ export async function listEventsForAgent(agentId: string, limit = 50) {
 
   const events = await prisma.agentEvent.findMany({
     where: {
-      OR: [{ targetAgentId: agentId }, { targetRole: { in: agent.roles } }]
+      taskId:{in:(await listTasks(agent.projectId)).map(t=>t.id)},
+      OR: [{ targetAgentId: agentId }, { targetAgentId:null,targetRole: { in: agent.roles } }]
     },
     orderBy: { createdAt: "desc" },
     take: limit
@@ -515,8 +525,9 @@ export async function resetAgentToken(agentId: string) {
   return token;
 }
 
-export async function listTasks() {
+export async function listTasks(projectId?:string) {
   const tasks = await prisma.task.findMany({
+    where:{projectId,project:{archived:false}},
     ...taskIncludeArgs,
     orderBy: [{ priority: "desc" }, { updatedAt: "desc" }]
   });
@@ -524,6 +535,7 @@ export async function listTasks() {
 }
 
 export async function createTask(params: {
+  projectId?:string;
   roomId?: string;
   title: string;
   status: TaskStatus;
@@ -539,6 +551,7 @@ export async function createTask(params: {
 }) {
   const task = await prisma.task.create({
     data: {
+      projectId:(await activeProject(params.projectId,params.roomId)).id,
       title: params.title,
       roomId: params.roomId,
       status: params.status,
@@ -723,7 +736,7 @@ export async function listQuestionsForAgent(agentId: string) {
 
   const questions = await prisma.taskQuestion.findMany({
     where: {
-      status: "open",
+      status: "open",task:{projectId:agent.projectId,project:{archived:false}},
       OR: [
         { targetAgentId: agentId },
         { targetRole: { in: agent.roles } }
@@ -913,7 +926,7 @@ export async function listAvailableTasks(agentId: string) {
     return [];
   }
 
-  const tasks = await listTasks();
+  const tasks = await listTasks(agent.projectId);
   return tasks.filter((task) => {
     if (task.artifacts.some(a => a.id.startsWith("auto:"))) return false;
     if (task.currentOwnerAgentId && task.currentOwnerAgentId !== agentId) {
@@ -1071,6 +1084,7 @@ export async function updateLease(taskId: string, agentId: string, status: Agent
   if (task.artifacts.some(a => a.id.startsWith("auto:"))) throw new Error("此任務由聊天室自動派工管理。");
   const now = new Date();
   const leaseUntil = new Date(now.getTime() + 30 * 60 * 1000);
+  if(!task.projectId||!await prisma.agent.count({where:{id:agentId,projectId:task.projectId,project:{archived:false}}}))throw Error("Agent outside project");
   const existing = task.leases.find((lease) => lease.agentId === agentId);
 
   if (existing) {
@@ -1164,7 +1178,8 @@ export async function claimTask(params: { taskId: string; agentId: string }) {
     throw new Error("Agent not found");
   }
 
-  const currentTasks = await listTasks();
+  const currentTasks = await listTasks(agent.projectId);
+  if(!currentTasks.some(t=>t.id===params.taskId))throw Error("Task outside project");
   const activeOwnedTasks = currentTasks.filter(
     (task) =>
       task.currentOwnerAgentId === params.agentId &&
@@ -1298,8 +1313,8 @@ export async function reportProgress(params: {
   };
 }
 
-export async function listDispatchCandidates() {
-  const tasks = await listTasks();
+export async function listDispatchCandidates(projectId?:string) {
+  const tasks = await listTasks(projectId);
   return tasks.filter(
     (task) =>
       !task.artifacts.some(a => a.id.startsWith("auto:")) &&
@@ -1309,8 +1324,8 @@ export async function listDispatchCandidates() {
   );
 }
 
-export async function getAgentWorkloads() {
-  const [agents, tasks] = await Promise.all([listAgents(), listTasks()]);
+export async function getAgentWorkloads(projectId?:string) {
+  const [agents, tasks] = await Promise.all([listAgents(projectId), listTasks(projectId)]);
 
   return agents.map((agent) => {
     const activeTasks = tasks.filter(
@@ -1337,9 +1352,9 @@ export async function getAgentWorkloads() {
   });
 }
 
-export async function dispatchTasks() {
-  const candidates = await listDispatchCandidates();
-  const workloads = await getAgentWorkloads();
+export async function dispatchTasks(projectId?:string) {
+  const candidates = await listDispatchCandidates(projectId);
+  const workloads = await getAgentWorkloads(projectId);
   const results: Array<{
     taskId: string;
     title: string;
@@ -1362,7 +1377,7 @@ export async function dispatchTasks() {
     }
 
     const matchingWorkloads = workloads
-      .filter(({ agent }) => agent.status === "active" && agent.roles.includes(role))
+      .filter(({ agent }) => agent.projectId===task.projectId && agent.status === "active" && agent.roles.includes(role))
       .sort((a, b) => b.capacity - a.capacity || a.activeTaskCount - b.activeTaskCount || a.agent.name.localeCompare(b.agent.name));
 
     const selected = matchingWorkloads[0];
@@ -1431,10 +1446,10 @@ export async function dispatchTasks() {
   return results;
 }
 
-export async function scanWatchdog(now = new Date()) {
+export async function scanWatchdog(now = new Date(),projectId?:string) {
   const staleTasks = await prisma.task.findMany({
     where: {
-      status: { notIn: ["done", "stalled"] },
+      projectId,project:{archived:false},status: { notIn: ["done", "stalled"] },
       leases: {
         some: {
           status: { in: activeWorkerStatuses },

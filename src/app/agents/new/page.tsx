@@ -1,4 +1,6 @@
+import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
+import {hostSettings} from "@/lib/admin-ollama";
 import { boardCapabilities } from "@/lib/dispatch";
 import { AdminModel, AdminRoles } from "@/components/model-settings";
 import { redirect } from "next/navigation";
@@ -17,12 +19,14 @@ async function createAgentAction(formData: FormData) {
 
   const selectedRoles = checkedValues(formData, "roles") as AgentRole[];
   const agent = await createAgent({
+    projectId:optionalString(formData.get("projectId")),
     name: String(formData.get("name") ?? "").trim(),
     model: optionalString(formData.get("model")),
     provider: String(formData.get("provider") ?? "other") as AgentProvider,
     status: String(formData.get("status") ?? "active") as AgentStatus,
     roles: selectedRoles.length > 0 ? selectedRoles : ["observer"],
     capabilities: [...new Set(lines(formData.get("capabilities")).filter(c=>!c.startsWith("board:"))),
+        ...await hostSettings(formData),
         ...boardCapabilities(String(formData.get("toolMode")),checkedValues(formData,"tools"))],
     maxConcurrentTasks: Number(formData.get("maxConcurrentTasks") ?? 1),
     notes: optionalString(formData.get("notes"))
@@ -39,7 +43,9 @@ async function createAgentAction(formData: FormData) {
   redirect(target);
 }
 
-export default function NewAgentPage() {
+export default async function NewAgentPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+
   return (
     <>
       <section className="page-heading">
@@ -50,7 +56,7 @@ export default function NewAgentPage() {
       </section>
 
       <section className="panel">
-        <form className="form" action={createAgentAction}>
+        <form className="form" action={createAgentAction}><input type="hidden" name="projectId" value={projectId??""}/>
           <div className="field">
             <label htmlFor="name">名稱</label>
             <input id="name" name="name" required placeholder="例如：Kai" />

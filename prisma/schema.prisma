@@ -3,12 +3,63 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
+model Project {
+  id String @id @default(uuid())
+  name String
+  investigate Boolean @default(false)
+  archived Boolean @default(false)
+  roots String @default("[]")
+  revision Int @default(0)
+  createdAt DateTime @default(now())
+  agents Agent[]
+  rooms ChatRoom[]
+  tasks Task[]
+}
+
+model TaskMember {
+  id String @id @default(uuid())
+  taskId String
+  agentId String
+  task Task @relation(fields:[taskId], references:[id], onDelete:Cascade)
+  agent Agent @relation(fields:[agentId], references:[id], onDelete:Cascade)
+  @@unique([taskId,agentId])
+}
+
+model Inquiry {
+  id String @id @default(uuid())
+  roomId String
+  room ChatRoom @relation(fields:[roomId],references:[id],onDelete:Cascade)
+  agentId String
+  actor String
+  purpose String
+  version String
+  request String
+  summary String
+  hashes String
+  createdAt DateTime @default(now())
+  pages InquiryPage[]
+  @@index([roomId,version,createdAt])
+}
+
+model InquiryPage {
+  inquiryId String
+  inquiry Inquiry @relation(fields:[inquiryId], references:[id],onDelete:Cascade)
+  page Int
+  content String
+  @@id([inquiryId,page])
+}
+
 model Agent {
-  id                 String             @id @default(cuid())
+  projectId String
+  project Project @relation(fields:[projectId],references:[id],onDelete:Cascade)
+  @@index([projectId])
+  projectMemberId String @unique @default(uuid())
+  assignments TaskMember[]
+  id                 String             @id @default(uuid())
   name               String
   provider           String
   model              String?
@@ -32,7 +83,7 @@ model Agent {
 }
 
 model AgentEvent {
-  id             String    @id @default(cuid())
+  id             String    @id @default(uuid())
   type           String
   targetAgentId  String?
   targetRole     String?
@@ -49,7 +100,7 @@ model AgentEvent {
 }
 
 model AgentRoleRecord {
-  id      String @id @default(cuid())
+  id      String @id @default(uuid())
   agentId String
   role    String
   agent   Agent  @relation(fields: [agentId], references: [id], onDelete: Cascade)
@@ -58,7 +109,7 @@ model AgentRoleRecord {
 }
 
 model AgentCapability {
-  id         String @id @default(cuid())
+  id         String @id @default(uuid())
   agentId    String
   capability String
   agent      Agent  @relation(fields: [agentId], references: [id], onDelete: Cascade)
@@ -84,6 +135,8 @@ model ProjectWorkspace {
 }
 
 model RoomMemory {
+  uid String @unique @default(dbgenerated("gen_random_uuid()::text"))
+  ordinal BigInt @unique @default(autoincrement())
   roomId String
   slot String
   content String
@@ -92,10 +145,14 @@ model RoomMemory {
 }
 
 model ChatRoom {
+  projectId String
+  project Project @relation(fields:[projectId],references:[id],onDelete:Cascade)
+  @@index([projectId])
+  inquiries Inquiry[]
   memories RoomMemory[]
   workspace  ProjectWorkspace?
   discussion TeamDiscussion?
-  id        String        @id @default(cuid())
+  id        String        @id @default(uuid())
   name      String
   messages  ChatMessage[]
   tasks     Task[]
@@ -121,9 +178,13 @@ model ChatMessage {
 }
 
 model Task {
+  projectId String
+  project Project @relation(fields:[projectId],references:[id],onDelete:Cascade)
+  @@index([projectId])
+  participants TaskMember[]
   roomId              String?
   room                ChatRoom?            @relation(fields: [roomId], references: [id], onDelete: SetNull)
-  id                  String               @id @default(cuid())
+  id                  String               @id @default(uuid())
   title               String
   status              String               @default("planning")
   priority            Int                  @default(50)
@@ -157,7 +218,7 @@ model TaskContext {
 }
 
 model AcceptanceCriteria {
-  id          String  @id @default(cuid())
+  id          String  @id @default(uuid())
   taskId      String
   description String
   checked     Boolean @default(false)
@@ -165,7 +226,7 @@ model AcceptanceCriteria {
 }
 
 model TaskQuestion {
-  id             String    @id @default(cuid())
+  id             String    @id @default(uuid())
   taskId         String
   askedByAgentId String?
   targetRole     String?
@@ -181,7 +242,7 @@ model TaskQuestion {
 }
 
 model TaskDecision {
-  id        String   @id @default(cuid())
+  id        String   @id @default(uuid())
   taskId    String
   decision  String
   decidedBy String
@@ -191,7 +252,7 @@ model TaskDecision {
 }
 
 model TaskComment {
-  id            String   @id @default(cuid())
+  id            String   @id @default(uuid())
   taskId        String
   authorType    String
   authorAgentId String?
@@ -202,7 +263,7 @@ model TaskComment {
 }
 
 model TaskLease {
-  id              String    @id @default(cuid())
+  id              String    @id @default(uuid())
   taskId          String
   agentId         String
   status          String
@@ -216,7 +277,7 @@ model TaskLease {
 }
 
 model TaskTransition {
-  id               String   @id @default(cuid())
+  id               String   @id @default(uuid())
   taskId           String
   fromStatus       String?
   toStatus         String
@@ -229,7 +290,7 @@ model TaskTransition {
 }
 
 model TaskArtifact {
-  id               String   @id @default(cuid())
+  id               String   @id @default(uuid())
   taskId           String
   createdByAgentId String?
   type             String
@@ -242,7 +303,7 @@ model TaskArtifact {
 }
 
 model ProgressReport {
-  id                    String   @id @default(cuid())
+  id                    String   @id @default(uuid())
   taskId                String
   agentId               String
   workerStatus          String
@@ -258,7 +319,7 @@ model ProgressReport {
 }
 
 model QaReport {
-  id             String   @id @default(cuid())
+  id             String   @id @default(uuid())
   taskId         String
   agentId        String?
   summary        String
@@ -272,7 +333,7 @@ model QaReport {
 }
 
 model AcceptanceReport {
-  id        String   @id @default(cuid())
+  id        String   @id @default(uuid())
   taskId    String
   agentId   String?
   summary   String

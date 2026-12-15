@@ -8,7 +8,7 @@ export async function testDispatch(call,base) {
   for (const role of ["pm","engineer","reviewer","qa"]) {
     const name = role.toUpperCase();
     const {id} = await call({action:"member", name,roles:[role],provider:"ollama",model:"test-model",status:"active",notes:""});
-    roster[role] = {id,name,source:"Ollama · test-model"};
+    roster[role] = {id,name,source:"Ollama · test-model @ "+(await call({action:"load",indexOnly:true})).members.find(a=>a.id===id).ollamaHost};
   }
   const start = goal => ({action:"startFlow",key:randomUUID(),goal,roster,title:"test",needProof:true});
   const load = roomId => call({action:"load",roomId});
@@ -22,6 +22,7 @@ export async function testDispatch(call,base) {
     }
     throw Error("Did not reach "+phase);
   }
+  await (await import("./test-coordination.mjs")).testCoordination(call,roster);
   await (await import("./test-meeting.mjs")).testMeeting(call,roster);
   await (await import("./test-space.mjs")).testSpace(call,roster);
   const stop = start("stop-check");

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ModelPicker, ToolSettings } from "./model-settings";
+import { ModelPicker, OllamaPicker, ToolSettings } from "./model-settings";
 import { Check, Cloud, Cpu, RefreshCw, X } from "lucide-react";
 import { sources, type Health, type Member, type RoomSummary, type Source } from "@/lib/chat";
 import { roleLabels as roles } from "@/lib/ui-text";
@@ -32,15 +32,14 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
   const [provider, setProvider] = useState<Source>(agent?.provider ?? "ollama");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [hostInput, setHostInput] = useState<string>();
-  const [savedHost, setSavedHost] = useState(false);
+  const hosts=health.hosts??[];
+  const online=hosts.filter(h=>h.ollamaReachable).length;
   const active = members.filter(m => m.status === "active");
   const [owner, setOwner] = useState((state.kind === "task" && active.find(m => m.id === state.owner)) || active[0]);
   const help = {
     codex: health.codex ? "已透過 ChatGPT 登入 Codex" : "請在終端機執行 codex login",
     claude: health.claude ? "已透過 Claude 帳戶登入" : 'PowerShell 指令：& "$HOME\\.local\\bin\\claude.exe" auth login',
-    ollama: checking ? "正在檢查 Ollama 主機…" : (health.ollamaHost ?? "127.0.0.1") + " · " +
-      (health.ollamaReachable ? health.models.length ? "已安裝 " + health.models.length + " 個模型" : "已連線，尚無可用模型" : "無法連線，請檢查「模型連線」設定")
+    ollama: checking?"正在檢查主機…":online+" / "+hosts.length+" 台已連線 · 在成員設定中修改 IP"
   };
   const rename = state.kind==="renameRoom" ? state.room : undefined;
   const title = rename ? "重新命名討論串" : state.kind === "room" ? "新增討論串" : state.kind === "health" ? "模型連線" :
@@ -50,29 +49,16 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
       {(Object.keys(sources) as Source[]).map(key =>
         <div className="service" key={key}>{key === "ollama" ? <Cpu/> : <Cloud/>}
           <div><b>{sources[key]}{key === "codex" ? " · Codex" : key === "claude" ? " Code" : ""}</b><small>{help[key]}</small></div>
-          <i className={(key === "ollama" ? health.ollamaReachable : health[key]) ? "online" : ""}/>
+          <i className={(key === "ollama" ? online>0 : health[key]) ? "online" : ""}/>
         </div>)}
-      <form onSubmit={async e => {
-        e.preventDefault();
-        setSaving(true);
-        setError("");
-        setSavedHost(false);
-        try {
-          await save({action:"configureOllama", host:hostInput ?? health.ollamaHost ?? ""});
-          setHostInput(undefined);
-          setSavedHost(true);
-        } catch (e) { setError((e as Error).message); }
-        finally { setSaving(false); }
-      }}>
-        <label>Ollama 主機 IP
-          <input value={hostInput ?? health.ollamaHost ?? "127.0.0.1"} maxLength={15}
-            placeholder="例如 192.168.1.50" onChange={e=>{setHostInput(e.target.value);setSavedHost(false);}}/>
-          <small>輸入 Mac mini 的區網 IPv4。本機請填 127.0.0.1。此設定套用到所有 Ollama 成員，使用 11434 埠。</small>
-        </label>
-        {error && <p role="alert">{error}</p>}
-        {savedHost && <p role="status">已儲存主機並更新模型清單。</p>}
-        <button className="primary" disabled={saving || checking}>{saving ? "驗證連線中…" : "測試連線並儲存"}</button>
-      </form>
+      {hosts.map(h=>{
+        const users=members.filter(m=>m.provider==="ollama"&&m.ollamaHost===h.ollamaHost);
+        return <div className="service host-status" key={h.ollamaHost}>
+          <div><b>{h.ollamaHost}</b> · {h.ollamaReachable?h.models.length+" 個模型":"未連線"}
+            <small>{users.map(m=>m.name+(h.ollamaReachable&&!h.models.includes(m.model??"")?"（找不到模型）":"")).join("、")||"尚未指定成員"}</small>
+          </div><i className={h.ollamaReachable?"online":""}/>
+        </div>;
+      })}
       <p>訂閱由本機官方 CLI 登入，使用量依個人方案計算。網站不需要你的密碼或 API 金鑰。</p>
       <button className="primary" onClick={refresh} disabled={checking || saving}><RefreshCw size={16}/>{checking ? "檢查中…" : "重新檢查"}</button>
     </> : <form onSubmit={async e => {
@@ -102,12 +88,13 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
           <option value="ollama">Ollama · 地端模型</option>
           <option value="codex">ChatGPT 訂閱 · Codex</option>
           <option value="claude">Claude 訂閱 · Claude Code</option>
-        </select><small>{help[provider]}</small></label>
-        {agent&&<small>模型設定套用到所有討論串。本串會沿用個人記憶和已讀進度，其他進行中的討論請到「成員記憶」確認交接。執行中請先暫停。</small>}
+        </select>{provider!=="ollama"&&<small>{help[provider]}</small>}</label>
+        {provider==="ollama"&&<OllamaPicker initial={agent?.ollamaHost} current={agent?.provider==="ollama"?agent.model:undefined} known={hosts}/> }
+        {agent&&<small>模型設定套用到本專案所有討論串。本串會沿用個人記憶和已讀進度，其他進行中的討論請到「成員記憶」確認交接。執行中請先暫停。</small>}
         {provider!=="ollama"&&<small>儲存不會傳送資料。請在聊天室「成員記憶」確認雲端分享範圍。</small>}
-        <label key={provider}>模型
-          <ModelPicker provider={provider} current={agent?.provider===provider ? agent.model : undefined} local={health.models}/>
-        </label>
+        {provider!=="ollama"&&<label key={provider}>模型
+          <ModelPicker provider={provider} current={agent?.provider===provider ? agent.model : undefined}/>
+        </label>}
         <ToolSettings caps={agent?.capabilities??[]} roles={selectedRoles}/>
         <label>角色指示<textarea rows={3} name="notes" maxLength={2000} defaultValue={agent?.notes} placeholder="例如：將需求拆成前後端任務，列出驗收條件。"/></label>
       </>}

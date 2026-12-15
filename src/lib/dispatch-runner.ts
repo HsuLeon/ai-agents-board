@@ -1,3 +1,5 @@
+import {latest as coordination} from "./coordination-store";
+import {isActive as coordinating} from "./coordination";
 import {policy} from "./agent-memory";
 import { after } from "next/server";
 import type { Prisma } from "@prisma/client";
@@ -15,7 +17,7 @@ import { archivePrefix, boardStatus, flowLabel, steps, workingRole, stageLabel, 
 
 const entry = z.object({id:z.string().min(1), name:z.string().min(1), source:z.string().min(1)});
 export const startSchema = z.object({
-  action:z.literal("startFlow"), key:z.string().uuid(), title:z.string().trim().min(1).max(60),
+  action:z.literal("startFlow"),projectId:z.string().optional(), key:z.string().uuid(), title:z.string().trim().min(1).max(60),
   goal:z.string().trim().max(100000), needProof:z.boolean(),
   roomId:z.string().min(1).max(100).optional(), decision:decisionSchema.optional(),
   repairs:z.number().int().min(0).max(5).optional(),
@@ -67,7 +69,7 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
   const usesCloud=Object.values(data.roster).some(a=>!team.some(m=>m.id===a.id&&m.provider==="ollama"));
   if(usesCloud&&(!data.roomId||(await policy(data.roomId)).mode!=="full"))
     return conflict("雲端派工需先在指定討論串的「成員記憶」開啟完整分享，或改用全地端團隊。");
-  const health = await checkHealth();
+  const health = await checkHealth(team);
   for (const {role} of steps) {
     const person = data.roster[role];
     const agent=team.find(a => a.id===person.id && a.name===person.name && a.roles.includes(role) &&
@@ -84,9 +86,10 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
     return conflict("無法使用 MSVC，請安裝 Windows C++ x64 建置工具及 Windows SDK。");
   }
   const f = await prisma.$transaction(async tx => {
-    const room=data.roomId?await tx.chatRoom.findUnique({where:{id:data.roomId}}):await tx.chatRoom.create({data:{name:data.title}});
+    const room=data.roomId?await tx.chatRoom.findUnique({where:{id:data.roomId}}):await tx.chatRoom.create({data:{name:data.title,projectId:data.projectId!}});
     if(!room || room.name.startsWith(archivePrefix)) return null;
     const roomId=room.id;
+    if(coordinating(await coordination(roomId,tx)))return null;
     const meeting=await readMeeting(roomId,tx);
     const cfg=await info(roomId,tx);
     if(cfg.space && !data.decision)return null;
@@ -114,11 +117,12 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
       meetingId:data.decision?.id,history:[],repairs:data.repairs,project:data.project,needProof:data.needProof,note:"",started:Date.now()};
     await tx.chatMessage.create({data:{roomId,author:"我",body:goal}});
     await tx.task.create({data:{
-      id:taskId,roomId,title:data.title,currentOwnerAgentId:data.roster.pm.id,currentOwnerRole:"pm",
+      id:taskId,roomId,projectId:room.projectId,title:data.title,currentOwnerAgentId:data.roster.pm.id,currentOwnerRole:"pm",
       context:{create:{goal,background:data.decision?"團隊討論後核准派工":data.roomId?"討論串內自動派工":"獨立的自動派工討論"}},
       artifacts:{create:{id:artifact(roomId),type:"log",title:"自動派工進度",content:JSON.stringify(state)}},
       transitions:{create:{actorType:"human",toStatus:"planning",reason:"啟動自動派工"}}
     }});
+    await tx.taskMember.createMany({data:Object.values(data.roster).map(a=>({agentId:a.id,taskId})),skipDuplicates:true});
     return state;
   });
   if(!f) return conflict("方案或討論狀態已變更，請確認表決、主持人及核准內容後再試。");
@@ -137,6 +141,7 @@ async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:s
   const active = next.phase==="running";
   const owner = workingRole(next);
   return prisma.$transaction(async tx => {
+    if(next.phase==="running"&&prev.phase!=="running"&&coordinating(await coordination(roomId,tx)))return null;
     if (meta.resuming && await resumeBlock(prev,tx)) return null;
     const where = {id:artifact(roomId),taskId,content:JSON.stringify(prev)};
     const claimed = await tx.taskArtifact.updateMany({where,data:{content:JSON.stringify(next)}});
@@ -343,6 +348,7 @@ export async function currentFlow(roomId:string) {
 }
 
 async function resumeBlock(f:Flow, db:Prisma.TransactionClient=prisma) {
+  if(coordinating(await coordination(f.roomId,db)))return "請先完成或停止協調。";
   const room = await db.chatRoom.findUnique({where:{id:f.roomId},select:{name:true}});
   if (!room || room.name.startsWith(archivePrefix)) return "請先還原已封存的討論串。";
   const meeting = await readMeeting(f.roomId,db);

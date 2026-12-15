@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import Link from "next/link";
 import { AlertTriangle, MessageSquareWarning, TimerReset } from "lucide-react";
@@ -29,8 +30,9 @@ function questionTarget(question: TaskQuestion, agents: Agent[]) {
   return label(question.targetRole ?? "unassigned");
 }
 
-export default async function BlockedPage() {
-  const [agents, allTasks] = await Promise.all([listAgents(), listTasks()]);
+export default async function BlockedPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+  const [agents, allTasks] = await Promise.all([listAgents(projectId), listTasks(projectId)]);
   const tasks = allTasks.filter(
     (task) =>
       task.status === "blocked" ||
@@ -80,7 +82,7 @@ export default async function BlockedPage() {
           <p>查看受阻或停滯的任務、待回覆的問題，以及正在等待誰回覆。</p>
         </div>
         <div className="actions">
-          <Link className="button primary" href="/questions">
+          <Link className="button primary" href={"/questions?project="+projectId}>
             <MessageSquareWarning size={16} />
             查看問題收件匣
           </Link>
@@ -123,7 +125,7 @@ export default async function BlockedPage() {
             <div className="stack">
               {Object.keys(roleCounts).length === 0 ? <p className="muted">目前沒有待回覆項目。</p> : null}
               {Object.entries(roleCounts).map(([owner, count]) => (
-                <Link className="attention-row" href={`/questions?owner=${encodeURIComponent(owner)}`} key={owner}>
+                <Link className="attention-row" href={`/questions?project=${projectId}&owner=${encodeURIComponent(owner)}`} key={owner}>
                   <span>{agentName(agents, owner) ?? owner}</span>
                   <strong>{count}</strong>
                 </Link>

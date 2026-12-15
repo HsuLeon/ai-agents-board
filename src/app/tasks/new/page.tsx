@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import { redirect } from "next/navigation";
 import { createTask, listAgents } from "@/lib/db";
@@ -17,6 +18,7 @@ async function createTaskAction(formData: FormData) {
   const ownerRole = optionalString(formData.get("currentOwnerRole")) as AgentRole | undefined;
 
   const task = await createTask({
+    projectId:optionalString(formData.get("projectId")),
     title: String(formData.get("title") ?? "").trim(),
     status: String(formData.get("status") ?? "planning") as TaskStatus,
     priority: Number(formData.get("priority") ?? 50),
@@ -33,8 +35,10 @@ async function createTaskAction(formData: FormData) {
   redirect(`/tasks/${task.id}`);
 }
 
-export default async function NewTaskPage() {
-  const agents = await listAgents();
+export default async function NewTaskPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+
+  const agents = await listAgents(projectId);
 
   return (
     <>
@@ -46,7 +50,7 @@ export default async function NewTaskPage() {
       </section>
 
       <section className="panel">
-        <form className="form" action={createTaskAction}>
+        <form className="form" action={createTaskAction}><input type="hidden" name="projectId" value={projectId??""}/>
           <div className="field">
             <label htmlFor="title">任務名稱</label>
             <input id="title" name="title" required placeholder="建立登入 API" />

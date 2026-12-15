@@ -1,3 +1,4 @@
+import {activeProject} from "@/lib/projects";
 import Link from "next/link";
 import { AlertTriangle, ArrowRight, CheckCircle2, ClipboardCheck, Clock3, Plus, Radar } from "lucide-react";
 import { TaskCard } from "@/components/task-card";
@@ -6,8 +7,9 @@ import { formatDateTime, taskActivity } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
 
-export default async function DashboardPage() {
-  const [tasks, agents] = await Promise.all([listTasks(), listAgents()]);
+export default async function DashboardPage({searchParams}:{searchParams:Promise<{project?:string}>}) {
+  const projectId=(await activeProject((await searchParams).project)).id;
+  const [tasks, agents] = await Promise.all([listTasks(projectId), listAgents(projectId)]);
   const blocked = tasks.filter((task) => task.status === "blocked");
   const activeAgents = agents.filter((agent) => agent.status === "active");
   const done = tasks.filter((task) => task.status === "done");
@@ -25,19 +27,19 @@ export default async function DashboardPage() {
           <p>掌握任務進度、團隊工作量與需要處理的事項。</p>
         </div>
         <div className="dashboard-actions">
-          <Link className="button primary" href="/board">
+          <Link className="button primary" href={"/board?project="+projectId}>
             <ArrowRight size={16} />
             查看看板
           </Link>
-          <Link className="button" href="/tasks/new">
+          <Link className="button" href={"/tasks/new?project="+projectId}>
             <Plus size={16} />
             新增任務
           </Link>
-          <Link className="button" href="/reports">
+          <Link className="button" href={"/reports?project="+projectId}>
             <ClipboardCheck size={16} />
             查看報告
           </Link>
-          <Link className="button" href="/watchdog">
+          <Link className="button" href={"/watchdog?project="+projectId}>
             <Radar size={16} />
             逾時監控
           </Link>
@@ -76,11 +78,11 @@ export default async function DashboardPage() {
         <aside className="panel">
           <h2>任務提醒</h2>
           <div className="stack">
-            <Link href="/blocked" className="text-action">
+            <Link href={"/blocked?project="+projectId} className="text-action">
               <AlertTriangle size={16} />
               {blocked.length ? `有 ${blocked.length} 項受阻任務需要決策。` : "目前沒有受阻的任務。"}
             </Link>
-            <Link href="/questions" className="text-action">
+            <Link href={"/questions?project="+projectId} className="text-action">
               <Clock3 size={16} />
               待回覆的問題共 {tasks.reduce((count, task) => count + task.questions.filter(q => q.status === "open").length, 0)} 個。
             </Link>
