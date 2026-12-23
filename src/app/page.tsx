@@ -1,6 +1,7 @@
 "use client";
 
 import {clarificationReplies} from "@/lib/clarification";
+import {ModelPanel} from "@/components/model-panel";
 import {InquiryPanel} from "@/components/inquiry-panel";
 import { CoordinationBar, CoordinationPanel } from "@/components/coordination-panel";
 import { Modal } from "@/components/chat-dialogs";
@@ -425,6 +426,7 @@ export default function Studio() {
       </header>
       {!archived && roomId && <div className="space-strip">
         <InquiryPanel key={roomId}/>
+        <ModelPanel key={"models:"+roomId}/>
         <button onClick={()=>showSpace("scope")} disabled={!!busy||loading}><FolderOpen size={16}/>專案工作區{space?" · "+space.files.length+" 份":" · 加入資料"}</button>
         {board.sharing&&<button onClick={()=>showMemory(true)} disabled={!!busy||loading}>成員記憶 · {localOnly?"僅地端":selectedOnly?board.sharing.rounds?"核准文字與討論":"核准文字":"完整分享"}</button>}
         <small>{space?"快照 "+space.version.slice(0,8)+" · "+(localOnly?"本機與信任區網 Ollama":selectedOnly?"雲端不直接讀取快照":"可分享給受邀成員")+(autonomous?" · 自主唯讀已開啟":" · 點工作區重新掃描"):localOnly?"本機與信任區網 Ollama":autonomous?"已啟用專案唯讀調查":"加入本機路徑，讓成員共同閱讀"}</small>
@@ -557,7 +559,7 @@ export default function Studio() {
                 steps.some(s=>flow.roster[s.role].id===m.id) ? "已回報" : ""}
             </small>}
             <small title={sourceLabel(m)}>{m.provider==="ollama" ? "Ollama · "+m.model : sourceLabel(m)}</small>
-            {m.provider==="ollama" && <small>{m.ollamaHost}</small>}
+            {m.provider==="ollama" && <small>{m.ollamaHost} · {m.ollamaContext?m.ollamaContext.toLocaleString()+" tokens":"主機預設"}</small>}
             {!checking && !available(m,health) && <small>未連線</small>}
           </div><Pencil size={14}/>
         </button>)}

@@ -7,12 +7,14 @@ import { mkdtemp, rmdir } from "node:fs/promises";
 import {checkedHost,legacyHost} from "./ollama-host";
 import { type Member, type Catalog, type Health, type Source } from "./chat";
 
-import {secret} from "./secret";
-import {UserError, OllamaIdleError, modelFailure, ollamaAnswer,type Progress} from "./reply-stream";
+import {monitor,recordModel,timeout,type ModelLog} from "./model-activity";
+import {fit,type Prompt} from "./context-budget";
+import {redact,mask} from "./secret";
+import {UserError, OllamaIdleError, ollamaAnswer,type Progress} from "./reply-stream";
 import {policy} from "./agent-memory";
 import {info} from "./space-store";
 
-type Access={roomId:string} & ({purpose:"full"}|{purpose:"question"|"discussion";revision:number});
+type Access={roomId:string;label?:string;retry?:boolean;repeated?:boolean} & ({purpose:"full"}|{purpose:"question"|"discussion";revision:number});
 export class SharingChanged extends UserError {
   constructor(){super("分享設定或工作區限制已變更，請重新確認。");}
 }
@@ -152,51 +154,61 @@ export async function checkHealth(team:Member[]):Promise<Health>{
   return {codex,claude,hosts,...hosts[0]};
 }
 
-async function requestModel(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object, progress?:(event:Progress)=>void) {
-  const {provider, model} = agent;
-  if(secret.test(prompt))throw new UserError("內容疑似含有憑證，已停止傳送。請檢查本次訊息、引用資料及成員記憶。");
-  if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new UserError("模型名稱格式不正確。");
-  if (provider === "ollama") {
-    const host = checkedHost(agent.ollamaHost??legacyHost());
-    const connection = await installedModels(host);
-    if (!connection.ollamaReachable) throw new UserError("無法連線到 Ollama 主機 " + host + ":11434。");
-    if (!model || !connection.models.includes(model)) {
-      throw new UserError("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
-    }
-    if(access.purpose==="question"&&!format)return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress);
-    if(access.purpose==="discussion"&&format&&progress)
-      return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress,240000,format);
-    const timeout = AbortSignal.timeout(240000);
-    let data;
-    try {
-      const response = await fetch(ollamaEndpoint(host, "chat"), {
-        redirect: "error",
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({model, format, stream: false, messages: [{role: "user", content: prompt}]}),
-        signal: AbortSignal.any([signal, timeout])
-      });
-      if (!response.ok) throw await modelFailure(response);
-      data = await response.json();
-    } catch (error) {
+async function requestModel(agent: Member, prompt: Prompt, signal: AbortSignal, access:Access, format?:object, progress?:(event:Progress)=>void) {
+  const {provider,model}=agent;
+  const context=provider==="ollama"?agent.ollamaContext:undefined;
+  const plan=fit(prompt,context);
+  const cleaned=redact(plan.text);
+  const text=cleaned.text;
+  if(cleaned.high&&provider!=="ollama")throw new UserError("本次內容含高可信度憑證，已停止雲端傳送。請移除後重試。");
+  if(model&&!/^[\w][\w./:-]{0,119}$/.test(model))throw new UserError("模型名稱格式不正確。");
+  if(provider==="ollama"){
+    const host=checkedHost(agent.ollamaHost??legacyHost());
+    if(!model)throw new UserError("請選擇模型。");
+    const connection=await installedModels(host);
+    if(!connection.ollamaReachable)throw new UserError("無法連線到 Ollama 主機 "+host+":11434。");
+    if(!connection.models.includes(model))throw new UserError("請選擇 Ollama 主機 "+host+" 上已安裝的模型。");
+    // Coordination and preparation own their retry budgets. Never replay streamed text.
+    const retryAllowed=access.retry??false;
+    for(let attempt=0;;attempt++){
       signal.throwIfAborted();
-      const label = "Ollama " + model + " @ " + host;
-      if (timeout.aborted || (error instanceof Error && error.name === "TimeoutError"))
-        throw new UserError(label + " 回覆逾時（等待上限 240 秒）。");
-      if (error instanceof SyntaxError) throw new UserError(label + " 回傳的 JSON 不完整或格式有誤。");
-      if (error instanceof TypeError) throw new UserError(label + " 連線中斷，請檢查主機與網路。");
-      throw error;
+      const retry=attempt>0||!!access.repeated;
+      const activity=monitor(signal,access.roomId,agent.name,retry);
+      const log:ModelLog={agent:agent.name,memberId:agent.id,model,purpose:access.label??({full:"閱讀或派工",discussion:"討論",question:"提問"})[access.purpose],
+        at:Date.now(),ms:0,result:"失敗",estimated:plan.tokens,context,reserve:plan.reserve,cuts:plan.cuts,
+        masked:cleaned.high+cleaned.low+plan.text.split(mask).length-1,retry};
+      let sent=false;
+      try{
+        if(plan.overflow){
+          log.result="超過上下文";
+          throw new UserError("保留必要資料後仍需約 "+plan.tokens+" tokens，另預留 "+plan.reserve+"，超過設定 "+context+"。請縮小範圍或調高成員上下文。");
+        }
+        const result=await ollamaAnswer(ollamaEndpoint(host,"chat"),model,text,signal,
+          event=>{if(event.delta&&progress)sent=true;progress?.(event);},timeout("IDLE"),format,
+          {firstMs:timeout("FIRST"),totalMs:timeout("TOTAL"),context,onActivity:activity.tick});
+        log.input=result.input;log.output=result.output;log.result="完成";
+        return result;
+      }catch(e){
+        if(signal.aborted)log.result="已取消";
+        else if(e instanceof UserError&&e.message.includes("總時限"))log.result="總時限";
+        else if(e instanceof OllamaIdleError){
+          log.result="閒置逾時";
+          if(retryAllowed&&!sent&&!attempt)continue;
+        }
+        throw e;
+      }finally{
+        activity.finish();
+        log.ms=Date.now()-log.at;
+        await recordModel(access.roomId,log);
+      }
     }
-    if (data?.done_reason === "length") throw new UserError("Ollama 已達生成長度上限，回覆被截斷。");
-    if (data?.done === false || typeof data?.message?.content !== "string")
-      throw new UserError("Ollama 未回傳完整的訊息，請重試。");
-    return {body:data.message.content.trim(), model:data.model || model};
   }
   if (!await loggedIn(provider)) throw new UserError(provider === "codex"
     ? "請執行 codex login，使用 ChatGPT 登入。" : "請執行 claude auth login，使用 Claude 訂閱登入。");
   const modelArgs = model ? ["--model", model] : [];
   if (provider === "claude") {
     await authorizeCloud(access,signal);
-    const {stdout} = await cli(provider, [...claudeFlags,"--output-format","json",...modelArgs], prompt, signal);
+    const {stdout} = await cli(provider, [...claudeFlags,"--output-format","json",...modelArgs], text, signal);
     const data=JSON.parse(stdout);
     if(data.is_error) throw new UserError("Claude 未完成回覆。");
     return {body:String(data.result??"").trim(),model:Object.keys(data.modelUsage??{}).join(", ")};
@@ -207,7 +219,7 @@ async function requestModel(agent: Member, prompt: string, signal: AbortSignal, 
     const {stdout,stderr} = await cli("codex", ["exec", "--cd", dir, "--ignore-user-config",
       "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
       "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
-      "-c", 'web_search="disabled"', "--color", "never", ...modelArgs, "-"], prompt, signal);
+      "-c", 'web_search="disabled"', "--color", "never", ...modelArgs, "-"], text, signal);
     return {body:stdout.trim(),model:stderr.match(/^model:\s*([\w./:-]+)/mi)?.[1]};
   } finally {
     await rmdir(dir).catch(() => {});

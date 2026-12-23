@@ -1,3 +1,10 @@
+import {z} from "zod";
+export const contextPrefix="board:ollama-context:";
+export const contextSize=z.union([z.number(),z.string().regex(/^\d{1,6}$/).transform(Number)]).pipe(z.number().int().min(1024).max(262144));
+export function storedContext(caps:string[]){
+  const raw=caps.find(c=>c.startsWith(contextPrefix));
+  return contextSize.safeParse(raw?.slice(contextPrefix.length)).data;
+}
 import {UserError} from "@/lib/reply-stream";
 import {isIPv4} from "node:net";
 import {readFileSync} from "node:fs";

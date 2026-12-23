@@ -1,4 +1,4 @@
-import {secret} from "./secret";
+import {redact} from "./secret";
 import {UserError} from "./reply-stream";
 import {createHash} from "node:crypto";
 import {homedir} from "node:os";
@@ -73,7 +73,7 @@ function segments(meta:Space,texts:string[]) {
         meta.batches.push(batch);batch=[];size=0;
       }
       batch.push(meta.segments.length);size+=part.length;
-      meta.segments.push({file,start,end,from,to,key:hash(JSON.stringify([meta.scope.roots[f.root].path,f.relative,f.hash,...(f.firstLine?[f.firstLine,hash(part)]:[]),start,end]))});
+      meta.segments.push({file,start,end,from,to,key:hash(JSON.stringify([meta.scope.roots[f.root].path,f.relative,f.hash,...(f.masked?[hash(part)]:[]),...(f.firstLine?[f.firstLine,hash(part)]:[]),start,end]))});
       start=end;from=next;
     }while(start<text.length);
   }
@@ -151,12 +151,14 @@ export async function scan(scope:Scope):Promise<Snapshot> {
         data=await readSafe(path,doc?12*1024*1024:2*1024*1024);
         text=await extract(path,data);
       } catch {meta.errors.push(name);return;}
-      if(secret.test(text))return skip("可能含機密內容");
+      const filtered=redact(text);
+      const masked=filtered.high+filtered.low;
+      text=filtered.text;
       chars+=text.length;
       if(chars>8000000||meta.files.length>=3000)throw new WorkspaceError("超過 800 萬字或 3,000 份檔案，請縮小範圍。");
       seen.add(canonical(path));
       meta.files.push({name,root,relative:rel,hash:hash(data),size:data.length,lines:text.split("\n").length,
-        editable:spec.write&&!doc && !/\.(?:cmd|bat|ps1|sh)$/i.test(path)});
+        ...(masked?{masked}:{}),editable:!masked&&spec.write&&!doc && !/\.(?:cmd|bat|ps1|sh)$/i.test(path)});
       texts.push(text);
     }
     await visit(base,0);
@@ -184,12 +186,14 @@ export async function scan(scope:Scope):Promise<Snapshot> {
           if(documentFile.test(path)||data.includes(0))throw e;
           text=new TextDecoder("big5",{fatal:true}).decode(data);
         }
-        if(secret.test(text)){omit(name,"可能含機密內容");continue;}
+        const filtered=redact(text);
+        text=filtered.text;
         const lines=text.split("\n");
         const hit=lines.findIndex(line=>terms.some(t=>line.toLowerCase().includes(t)));
         const first=Math.max(0,hit-5);
         const excerpt=lines.slice(first,first+100).join("\n").slice(0,rel?1200:6000);
         add(name,root,rel,excerpt,hash(data),data.length,first+1);
+        if(filtered.high+filtered.low)meta.files.at(-1)!.masked=filtered.high+filtered.low;
         selected++;
       }catch{meta.errors.push(name);}
     }

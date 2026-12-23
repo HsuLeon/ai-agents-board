@@ -5,7 +5,7 @@ export type Source = keyof typeof sources;
 export const roles: Record<AgentRole, string> = {
   pm: "PM", engineer: "Engineer", qa: "QA", reviewer: "Reviewer", observer: "Observer"
 };
-export type Member = Pick<Agent, "id" | "name" | "model" | "ollamaHost" | "roles" | "notes" | "status" | "capabilities"> & { provider: Source };
+export type Member = Pick<Agent, "id" | "name" | "model" | "ollamaContext" | "ollamaHost" | "roles" | "notes" | "status" | "capabilities"> & { provider: Source };
 export type Catalog = { defaultModel?:string; options:{value:string; label:string}[] };
 export type OllamaConnection={ollamaHost:string;ollamaReachable:boolean;models:string[]};
 export type Health = { hosts?:OllamaConnection[]; codex: boolean; claude: boolean; models: string[]; ollamaHost?: string; ollamaReachable?: boolean };
@@ -28,6 +28,8 @@ export type RoomSummary = {
 };
 export type ProjectSummary={id:string;name:string;archived:boolean;revision:number};
 export type Discussion = {
+  usage?:import("./model-activity").ModelLog[];
+  running?:ReturnType<typeof import("./model-activity").running>;
   projects?:ProjectSummary[];
   project?:ProjectSummary & {roots:string[];investigate:boolean};
   coordination?:import("./coordination").Coordination|null;

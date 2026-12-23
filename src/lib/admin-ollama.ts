@@ -1,11 +1,14 @@
 import {headers} from "next/headers";
 import {testOllamaHost} from "./chat-providers";
-import {hostPrefix} from "./ollama-host";
+import {hostPrefix,contextPrefix,contextSize} from "./ollama-host";
 
 // Server actions must enforce the same local-only boundary as the chat API.
-export async function hostSettings(form:FormData,previous?:{provider:string;model?:string;ollamaHost?:string}){
+export async function hostSettings(form:FormData,previous?:{provider:string;model?:string;ollamaHost?:string;ollamaContext?:number}){
   const prior=previous?.ollamaHost;
-  if(form.get("provider")!=="ollama")return prior?[hostPrefix+prior]:[];
+  const raw=form.get("ollamaContext");
+  const size=raw===null?previous?.ollamaContext:raw===""?undefined:contextSize.parse(raw);
+  const extra=size?[contextPrefix+size]:[];
+  if(form.get("provider")!=="ollama")return prior?[hostPrefix+prior,...extra]:[];
   const host=String(form.get("ollamaHost")??"").trim();
   const model=String(form.get("model")??"").trim();
   if(!host||!model)throw Error("請先選擇 Ollama 主機與模型。");
@@ -17,5 +20,5 @@ export async function hostSettings(form:FormData,previous?:{provider:string;mode
       throw Error("請在本機聊天室設定 Ollama 主機。");
     await testOllamaHost(host,model);
   }
-  return [hostPrefix+host];
+  return [hostPrefix+host,...extra];
 }

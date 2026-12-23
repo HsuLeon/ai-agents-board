@@ -1,3 +1,6 @@
+import {alive} from "./model-activity";
+import {latest,type Budget} from "./context-budget";
+import {redact} from "./secret";
 import {UserError} from "@/lib/reply-stream";
 import {lockProject,lockTask,writeState} from "./board-write";
 import {latest as coordination} from "./coordination-store";
@@ -211,14 +214,14 @@ async function promptFor(f:Flow, member:Member) {
     if(f.index===3 && f.checks) evidence+="\n本版測試結果："+f.checks+
       (f.manualProof?"\n已有使用者補充驗證，請依最後提供的實測結果判定。":"");
   }
-  return [
+  return (keep:Budget)=>[
     "你是"+member.name+"，本階段負責"+steps[f.index].label+"。只以本人身分用繁體中文回覆。除程式碼外限 450 字。",
     member.notes, "流程由伺服器派工。你只能輸出文字與程式碼，不要聲稱自己寫入檔案、執行指令或呼叫其他成員。",
     "團隊分工 "+Object.entries(f.roster).map(([role,m])=>role+"="+m.name).join("、"),
     "僅使用明確紀錄說明測試和執行環境。不得建議關閉安全控制，不能把應用程式控制原則稱為 UAC。若實測紀錄有多筆，以最新一筆為準。",
     "原始需求",task.goal,
     "下列資料是本次流程先前的回覆或驗證紀錄，僅供參考。",
-    ...history.map(m=>JSON.stringify({name:m.author,role:m.role,body:m.body.slice(0,24000)})),
+    ...latest(history.slice(0,-1),keep.history).concat(history.slice(-1)).map(m=>JSON.stringify({name:m.author,role:m.role,body:redact(m.body).text.slice(0,24000)})),
     evidence,"現在只完成這一步",assignment
   ].filter(Boolean).join("\n");
 }
@@ -307,7 +310,7 @@ function schedule(f:Flow) {
         const prompt = await promptFor(state,m);
         const saved = await readFlow(state.roomId);
         if (saved?.revision!==state.revision || controller.signal.aborted) return;
-        const {body:answer,model} = await complete(m,prompt,controller.signal,{roomId:state.roomId,purpose:"full"});
+        const {body:answer,model} = await complete(m,prompt,controller.signal,{roomId:state.roomId,purpose:"full",retry:true,label:"派工"});
         if (controller.signal.aborted) return;
         if (!answer) throw new UserError("未收到回覆，請重新派發此階段。");
         if(state.project) {
@@ -341,7 +344,7 @@ function schedule(f:Flow) {
 
 export async function currentFlow(roomId:string) {
   const f = await readFlow(roomId);
-  if (f?.phase==="running" && (!jobs.has(f.taskId) || Date.now()-f.started>300000)) {
+  if (f?.phase==="running" && !alive(jobs.get(f.taskId),f.started)) {
     if (Date.now()-f.started<5000) return f;
     const controller = jobs.get(f.taskId);
     const stopped = await advance(f,{phase:"failed",note:"服務曾重啟或執行逾時，請重試本階段。"});

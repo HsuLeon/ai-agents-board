@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {localOperator,workerEndpoint} from "../src/lib/access-policy.ts";
-import {secret} from "../src/lib/secret.ts";
+import {secret,redact} from "../src/lib/secret.ts";
 import {modelFailure,safeMessage,UserError} from "../src/lib/reply-stream.ts";
 import {agentSchema,taskSchema,transitionSchema} from "../src/lib/board-input.ts";
 
@@ -46,4 +46,19 @@ test("management validation rejects invalid limits and stale or incomplete comma
   for(const n of [NaN,0,-1,1.1,101])assert(!agentSchema.safeParse({name:"A",roles:["pm"],provider:"manual",maxConcurrentTasks:n}).success);
   assert(!taskSchema.safeParse({title:" ",goal:"x"}).success);
   assert(!transitionSchema.safeParse({toStatus:"done"}).success);
+});
+
+test("source statements survive, actual values are masked before indexing",()=>{
+  for(const s of ["function login(token: string) {","interface A { password: string; }","token = strtok(NULL, sep);",
+    "char *token = nextToken(buf);","std::string password = m_szPassword;","請問 token: 剩餘數量怎麼看","token = getToken()","token = obj.value;"])
+    assert.equal(redact(s).text,s);
+  const input='password="demo value";\r\n-----BEGIN PRIVATE KEY-----\r\ndemo\r\n-----END PRIVATE KEY-----\r\nsafe()';
+  const result=redact(input);
+  assert.equal(result.text,'password="[已遮蔽]";\r\n[已遮蔽]\r\n\r\n\r\nsafe()');
+  assert.equal(result.high,1);assert.equal(result.low,1);
+  for(const encode of [JSON.stringify,v=>JSON.stringify(JSON.stringify(v))]){
+    const data=encode({password:'fake"tail-value',ok:"keep"});
+    assert.equal(redact(data).text,encode({password:"[已遮蔽]",ok:"keep"}));
+  }
+  assert.doesNotMatch(redact(JSON.stringify(JSON.stringify({token:"demoonly"}))).text,/demoonly/);
 });

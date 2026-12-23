@@ -62,29 +62,36 @@ export async function readAnswer<T>(response:Response,progress:(event:Progress)=
 
 export class OllamaIdleError extends UserError {}
 
+
+export type StreamSettings={
+  firstMs?:number; totalMs?:number; context?:number; onActivity?:(stage:Progress["stage"])=>void;
+};
 export async function ollamaAnswer(url:string,model:string,prompt:string,signal:AbortSignal,
-  progress?:(event:Progress)=>void,idleMs=240000,format?:object){
-  const idle=new AbortController();
-  const reset=()=>setTimeout(()=>idle.abort(),idleMs);
-  let timer=reset(),body="",thinking=false,writing=false;
+  progress?:(event:Progress)=>void,idleMs=240000,format?:object,settings:StreamSettings={}){
+  const idle=new AbortController(),total=new AbortController();
+  const firstMs=settings.firstMs??idleMs,totalMs=settings.totalMs??1800000;
+  const deadline=setTimeout(()=>total.abort(),totalMs);
+  let timer=setTimeout(()=>idle.abort(),firstMs),body="",thinking=false,writing=false;
   try{
+    settings.onActivity?.("waiting");
     const response=await fetch(url,{
       method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model,format,stream:true,messages:[{role:"user",content:prompt}]}),
-      signal:AbortSignal.any([signal,idle.signal])
+      body:JSON.stringify({model,format,stream:true,options:settings.context?{num_ctx:settings.context}:undefined,
+        messages:[{role:"user",content:prompt}]}),
+      signal:AbortSignal.any([signal,idle.signal,total.signal])
     });
     if(!response.ok)throw await modelFailure(response);
     if(!response.body)throw new UserError("Ollama 沒有回覆內容。");
     for await(const part of jsonLines(response.body)){
       signal.throwIfAborted();
       if(part.error)throw new UserError("Ollama 回報生成失敗，請檢查主機紀錄。");
-      const delta=part.message?.content;
-      const reasoning=part.message?.thinking;
+      const delta=part.message?.content,reasoning=part.message?.thinking;
       if((typeof delta==="string"&&delta)||(typeof reasoning==="string"&&reasoning)){
-        clearTimeout(timer);timer=reset();
+        clearTimeout(timer);timer=setTimeout(()=>idle.abort(),idleMs);
+        settings.onActivity?.(typeof delta==="string"&&delta?"writing":"thinking");
         if(delta&&typeof delta==="string"){
           body+=delta;
-          // Coordination progress carries only the stage. Partial JSON stays server-side.
+          if(body.length>2_000_000)throw new UserError("回覆過大，請縮小本次要求。");
           if(!format)progress?.({stage:"writing",delta});
           else if(!writing)progress?.({stage:"writing"});
           writing=true;
@@ -96,15 +103,17 @@ export async function ollamaAnswer(url:string,model:string,prompt:string,signal:
       if(part.done===true){
         if(part.done_reason==="length")throw new UserError("Ollama 已達生成長度上限，回覆被截斷。");
         if(!body.trim())throw new UserError("模型未產生回答，請重試。");
-        return {body:body.trim(),model:part.model||model};
+        const count=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0?v:undefined;
+        return {body:body.trim(),model:part.model||model,input:count(part.prompt_eval_count),output:count(part.eval_count)};
       }
     }
     throw new UserError("Ollama 串流提前中斷，未儲存不完整的回覆。");
   }catch(e){
     signal.throwIfAborted();
+    if(total.signal.aborted)throw new UserError("已達本次模型呼叫總時限 "+Math.round(totalMs/1000)+" 秒，已停止。");
     if(idle.signal.aborted || (e instanceof Error && e.name==="TimeoutError"))
-      throw new OllamaIdleError("連續 "+Math.round(idleMs/1000)+" 秒沒有新輸出，回覆逾時。");
+      throw new OllamaIdleError(thinking||writing?"連續 "+Math.round(idleMs/1000)+" 秒沒有新輸出，回覆逾時。":"等待首次輸出超過 "+Math.round(firstMs/1000)+" 秒。");
     if(e instanceof SyntaxError||e instanceof TypeError)throw new UserError("Ollama 連線中斷或回傳格式異常，請檢查主機後重試。");
     throw e;
-  }finally{clearTimeout(timer);}
+  }finally{clearTimeout(timer);clearTimeout(deadline);}
 }

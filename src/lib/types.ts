@@ -35,6 +35,7 @@ export type Agent = {
   provider: AgentProvider;
   model?: string;
   ollamaHost?: string;
+  ollamaContext?: number;
   status: AgentStatus;
   roles: AgentRole[];
   capabilities: string[];

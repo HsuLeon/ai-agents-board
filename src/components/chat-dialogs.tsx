@@ -89,7 +89,7 @@ export function Dialogs({state, health, members, close, save, refresh, checking}
           <option value="codex">ChatGPT 訂閱 · Codex</option>
           <option value="claude">Claude 訂閱 · Claude Code</option>
         </select>{provider!=="ollama"&&<small>{help[provider]}</small>}</label>
-        {provider==="ollama"&&<OllamaPicker initial={agent?.ollamaHost} current={agent?.provider==="ollama"?agent.model:undefined} known={hosts}/> }
+        {provider==="ollama"&&<OllamaPicker context={agent?.ollamaContext} initial={agent?.ollamaHost} current={agent?.provider==="ollama"?agent.model:undefined} known={hosts}/> }
         {agent&&<small>模型設定套用到本專案所有討論串。本串會沿用個人記憶和已讀進度，其他進行中的討論請到「成員記憶」確認交接。協調中請先按「暫停協調」，即可更換 Ollama 主機或模型。儲存後按「繼續協調」接續進度。</small>}
         {provider!=="ollama"&&<small>儲存不會傳送資料。請在聊天室「成員記憶」確認雲端分享範圍。</small>}
         {provider!=="ollama"&&<label key={provider}>模型

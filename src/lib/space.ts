@@ -12,7 +12,7 @@ export const scopeSchema=z.object({
   exclude:z.array(z.string().max(600)).max(3000)
 });
 export type Scope=z.infer<typeof scopeSchema>;
-export type SourceFile={name:string;root:number;relative:string;firstLine?:number;hash:string;lines:number;size:number;editable:boolean};
+export type SourceFile={name:string;root:number;relative:string;firstLine?:number;hash:string;lines:number;size:number;masked?:number;editable:boolean};
 export type Segment={file:number;from:number;to:number;key:string;start:number;end:number};
 export type Space={
   version:string; scope:Scope; local:boolean; created:number; files:SourceFile[];

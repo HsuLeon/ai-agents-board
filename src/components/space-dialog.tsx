@@ -204,7 +204,7 @@ export function SpaceDialog({initial,close,control,busy}:{initial:Tab;close:()=>
             <button className="outline" disabled={waiting} onClick={()=>change({exclude:[...scope.exclude,...shown.errors]})}>排除以上錯誤項目</button></div>}
           <input aria-label="篩選清單" placeholder="依檔名或路徑篩選" value={query} onChange={e=>search(e.target.value)}/>
           <div className="source-list">{shown.files.map((f,i)=>matches(f.name)&&<div key={f.name}>
-            <span title={f.hash}>{f.name}<small>{f.firstLine?"節錄 L"+f.firstLine+" 起 · ":""}{f.lines} 行 · {f.editable?"可提修改":"唯讀"} · {f.hash.slice(0,10)}</small></span>
+            <span title={f.hash}>{f.name}<small>{f.firstLine?"節錄 L"+f.firstLine+" 起 · ":""}{f.masked?"已遮蔽 "+f.masked+" 處疑似憑證 · ":""}{f.lines} 行 · {f.editable?"可提修改":"唯讀"} · {f.hash.slice(0,10)}</small></span>
             {!preview&&<button title="查看快照" onClick={()=>run("view",{index:i})}><FileSearch size={16}/>檢視</button>}
             {!locked&&<button disabled={waiting} onClick={()=>change({exclude:[...new Set([...scope.exclude,f.name])]})}>排除</button>}
           </div>)}</div>

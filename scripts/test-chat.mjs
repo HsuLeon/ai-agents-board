@@ -95,7 +95,12 @@ async function runChat(){
     assert.equal((await events.next()).value.delta,"串流");
     await call(input,409);
     await events.return();
-    await wait(950);
+    for(let i=0;i<80;i++){
+      const report=await call({action:"modelReport",roomId:testRoom});
+      if(!report.running.length&&report.usage.some(r=>r.result==="已取消"))break;
+      await wait(50);
+    }
+    assert.equal((await call({action:"modelReport",roomId:testRoom})).usage[0]?.result,"已取消");
     assert.equal((await call({action:"load",roomId:testRoom})).messages.length,1);
     const parts=[];
     const result=await readAnswer(await stream(),event=>parts.push(event));

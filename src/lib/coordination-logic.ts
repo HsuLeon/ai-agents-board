@@ -1,3 +1,5 @@
+import {latest,type Budget} from "./context-budget";
+import {redact} from "./secret";
 import {UserError} from "@/lib/reply-stream";
 import {clarificationRule} from "./clarification";
 import {z} from "zod/v4";
@@ -80,7 +82,7 @@ function excerpts(c:Coordination,refs:Evidence[]){
     return {...r,body:excerpt(r.body)};
   });
 }
-export function buildPrompt(c:Coordination,refs:Evidence[],memory:string){
+export function buildPrompt(c:Coordination,refs:Evidence[],memory:string,keep:Budget){
   const n=speaker(c),a=c.members[n-1];
   const format=z.toJSONSchema(schema(c),{target:"draft-7"});
   // Confirmations are independent: hide other votes for the current version.
@@ -92,10 +94,11 @@ export function buildPrompt(c:Coordination,refs:Evidence[],memory:string){
       追問:t.requests,立場:t.position&&positions[t.position],內容:short?t.text.slice(0,360)+"…［節略］":t.text}];
   });
   const reading=c.restricted?undefined:c.reading;
+  const recentTurns=new Set(latest(visible,keep.history));
   const data={
     共同閱讀紀錄:reading?{
       版本:c.version?.slice(0,12),檔案數:reading.files,總段數:reading.total,
-      分段目錄節錄:reading.catalog,
+      分段目錄節錄:keep.notes?reading.catalog:[],
       成員:c.members.map(m=>{
         const r=reading.readers.find(item=>item.id===m.id);
         return {姓名:m.name,有筆記段數:r?.count,目錄內有筆記段號:r?.segments,有同版報告:r?.report};
@@ -104,15 +107,18 @@ export function buildPrompt(c:Coordination,refs:Evidence[],memory:string){
     檢索結果:c.investigation?.result&&!c.restricted?{
       分析者:c.members[c.investigation.target-1].name,範圍:c.liveSearch?"來源目錄程式碼":"僅快照節錄",
       調查ID:c.investigation.result.id,可用頁數:c.investigation.result.pages,已搜尋檔數:c.investigation.result.scanned,略過項目:c.investigation.result.skipped,
-      達搜尋上限:c.investigation.result.limited,逐詞命中行數與節錄:c.investigation.result.matches
+      達搜尋上限:c.investigation.result.limited,逐詞命中行數與節錄:c.investigation.result.matches.map(m=>{
+        const lines=m.lines.slice(0,Math.ceil(m.lines.length*keep.evidence));
+        return {...m,lines,provided:lines.length,remaining:m.count-lines.length};
+      })
     }:undefined,
     待釐清問題與後續原文編號:c.restricted?undefined:c.clarification,
     共同依據:c.evidence,
     需要裁決:c.stage==="report"?objections(c).map(i=>"T"+i):undefined,
     未參與:c.omitted,協調目標:c.topic,使用者補充:c.notes,
     成員:c.members.map((m,i)=>({編號:i+1,姓名:m.name,角色:m.roles.map(r=>roleLabels[r])})),
-    最近群組問答:c.stage==="select"?c.groupIds:undefined,引用原文:excerpts(c,refs),你的個人參考:memory,本次草案:c.draft,
-    前次紀錄:visible,
+    最近群組問答:c.stage==="select"?c.groupIds:undefined,引用原文:excerpts(c,refs.filter((r,i)=>i>=refs.length-Math.ceil(refs.length*keep.history)||r.previousReport||c.evidence?.includes(r.id)||c.groupIds?.includes(r.id)||c.clarification?.replyIds.includes(r.id)).map(r=>({...r,body:redact(r.body).text}))),你的個人參考:memory,本次草案:c.draft,
+    前次紀錄:visible.filter(t=>t.立場||t.輪===c.round||recentTurns.has(t)),
     本次問題:c.stage==="exchange"?c.queue[0].question:undefined
   };
   const prompt=[

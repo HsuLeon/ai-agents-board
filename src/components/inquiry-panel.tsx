@@ -2,7 +2,7 @@
 import {useState} from "react";
 import {Modal} from "./chat-dialogs";
 import {api,useWorkspace} from "./workspace";
-type Summary={scanned:number;skipped:number;limited:boolean;reason:string;total:number;counts:Record<string,number>};
+type Summary={masked?:string[];scanned:number;skipped:number;limited:boolean;reason:string;total:number;counts:Record<string,number>};
 type Entry={id:string;actor:string;purpose:string;createdAt:string;summary:Summary;request:{terms:string[];path:string;tool:string}};
 type Page=Summary & {id:string;page:number;pages:number;matched:number;filter:string;changed?:boolean;hits:{file:string;line:number;term:string;text:string}[]};
 export function InquiryPanel(){
@@ -37,6 +37,7 @@ export function InquiryPanel(){
   </select>
   {page&&<>
    <p>{entries.find(x=>x.id===page.id)?.purpose} · {page.id}<br/>掃描 {page.scanned} 份 · 略過 {page.skipped} 項 · {page.limited?"部分結果 · "+page.reason:"此範圍已查完"} · 共 {page.total} 筆</p>
+   {!!page.masked?.length&&<p>疑似憑證已遮蔽（最多列 50 份） · {page.masked.join("、")}</p>}
    {page.limited&&!page.changed&&board.project?.investigate&&<button disabled={busy} onClick={()=>void refresh(undefined,1,"",{tool:"continue_scan",id:page.id})}>接續掃描並另存下一批</button>}
    {page.changed&&<p role="alert">來源、授權或版本已變更，以下只供歷史追溯。</p>}
    <form key={page.id} onSubmit={e=>{e.preventDefault();void refresh(page.id,1,String(new FormData(e.currentTarget).get("filter")))}}>

@@ -201,7 +201,7 @@ export async function testCoordination(call,roster){
   await call({...begin,topic:"timeout-case"});
   const timedOut=(await until(b=>b.coordination?.phase==="paused")).coordination;
   assert.equal(timedOut.stage,"plan");
-  assert.match(timedOut.note,/ENGINEER.*Ollama .*240 秒.*回覆逾時.*已重試一次/);
+  assert.match(timedOut.note,/ENGINEER.*Ollama .*等待首次輸出超過 300 秒.*已重試一次/);
   assert.equal(timedOut.local,3);
   assert.equal(timedOut.turns.length,1);
   await call(control(timedOut,"cancel"));

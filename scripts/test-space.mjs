@@ -49,15 +49,17 @@ export async function testSpace(call,roster) {
   }
   const preview=await call(space("preview",{scope}));
   assert.deepEqual(preview.errors,[]);
-  assert.equal(preview.files.length,5);
+  assert.equal(preview.files.length,6);
+  assert.ok(preview.files.some(f=>f.name.endsWith("data.txt")&&f.masked===1&&!f.editable));
   const focus=await call(space("preview",{scope:{...scope,depth:"focus",keywords:"index data"}}));
   assert.deepEqual(focus.errors,[]);
-  assert.equal(focus.files.length,2);
+  assert.equal(focus.files.length,3);
+  assert.ok(focus.files.some(f=>f.name.endsWith("data.txt")&&f.masked===1&&!f.editable));
   assert.ok(focus.files[0].name.startsWith("目錄與資產"));
   assert.ok(focus.files[1].name.endsWith("index.ts"));
   assert.equal(focus.files[1].editable,false);
   assert.ok(preview.segments.length>5);
-  assert.ok(preview.omitted.length>=3);
+  assert.ok(preview.omitted.length>=2);
   assert.ok(!JSON.stringify(preview).includes("outside.txt"));
   for(const path of [join(dir,".env"),join(dir,"shadow"),dir+"\\..\\external"]) {
     await call(space("preview",{scope:{...scope,roots:[{path,local:true,write:false}]}}),409);
@@ -77,6 +79,7 @@ export async function testSpace(call,roster) {
   for(const [file,excerpt] of [["spec.pdf","Workspace verification"],["cases.xlsx","A1=案例"],["requirements.docx","測試文件"]]){
     assert.ok((await call(space("view",{index:find(file),version}))).text.includes(excerpt));
   }
+  assert.equal((await call(space("view",{index:find("data.txt"),version}))).text,"password=[已遮蔽]");
   const participants=Object.values(roster);
   const settings={...defaults,manual:true,autoBudget:false,min:2,max:2,retries:1,calls:90};
   const start=topic=>({action:"openMeeting",roomId,participants,version,settings,topic});
@@ -109,14 +112,19 @@ export async function testSpace(call,roster) {
   const sendCloud=()=>call({action:"send",roomId:rid,version:v,meetingId:before.id,body:"QUESTION",targets:[{id:roster.engineer.id,source:"Claude"}]});
   const respond=(q,expected=200)=>call({action:"reply",roomId:rid,messageId:q.id,agentId:roster.engineer.id},expected);
   const isolatedSecret=(await call({action:"room",name:"Secret rejection"})).id;
-  const blocked=await call({action:"send",roomId:isolatedSecret,body:"secret=demoonly",targets:[{id:roster.engineer.id,source:"Claude"}]});
+  const blocked=await call({action:"send",roomId:isolatedSecret,body:"Authorization: Bearer demoonly",targets:[{id:roster.engineer.id,source:"Claude"}]});
   const refusal=await call({action:"reply",roomId:isolatedSecret,messageId:blocked.id,agentId:roster.engineer.id},502);
   assert.match(refusal.error,/憑證/);
   assert.doesNotMatch(refusal.error,/demoonly/);
-  await call({action:"memory",roomId:isolatedSecret,revision:0,sharing:{mode:"selected",rounds:false,
+  await call({action:"memory",roomId:isolatedSecret,revision:0,sharing:{mode:"full",rounds:false,entries:[]}});
+  const follow=await call({action:"send",roomId:isolatedSecret,body:"SAFE-FOLLOW",targets:[{id:roster.engineer.id,source:"Claude"}]});
+  const cleanHistory=await call({action:"reply",roomId:isolatedSecret,messageId:follow.id,agentId:roster.engineer.id});
+  assert.match(cleanHistory.body,/SAFE-FOLLOW/);assert.doesNotMatch(cleanHistory.body,/demoonly/);
+  await call({action:"memory",roomId:isolatedSecret,revision:1,sharing:{mode:"selected",rounds:false,
     entries:[{id:roster.engineer.id,approved:"token=demoonly",pin:""}]}});
   const approved=await call({action:"send",roomId:isolatedSecret,body:"review",targets:[{id:roster.engineer.id,source:"Claude"}]});
-  assert.match((await call({action:"reply",roomId:isolatedSecret,messageId:approved.id,agentId:roster.engineer.id},502)).error,/憑證/);
+  const maskedAnswer=await call({action:"reply",roomId:isolatedSecret,messageId:approved.id,agentId:roster.engineer.id});
+  assert.match(maskedAnswer.body,/已遮蔽/);assert.doesNotMatch(maskedAnswer.body,/demoonly/);
   const prompt=(await respond(await sendCloud())).body;
   assert.match(prompt,/APPROVED-ONLY/);
   assert.match(prompt,/QUESTION/);
@@ -266,9 +274,10 @@ export async function testSpace(call,roster) {
   assert.equal(live.coordination.cloud,0);
   const job=live.coordination.investigation;
   assert.equal(live.coordination.members[job.target-1].id,roster.engineer.id);
-  assert.deepEqual(job.result.matches.map(m=>m.count),[1,1]);
-  assert.equal(job.result.matches[1].lines[0].line,2);
-  assert.ok(job.result.matches[1].lines[0].file.endsWith("new.cpp"));
+  assert.deepEqual(job.result.matches.map(m=>m.count),[1,2]);
+  assert.doesNotMatch(JSON.stringify(job.result),/test-fixture-only/);
+  assert.ok(job.result.matches[1].lines.some(l=>l.line===2&&l.file.endsWith("new.cpp")));
+  assert.ok(job.result.matches[1].lines.some(l=>l.file.endsWith("unsafe.h")&&JSON.stringify(l).includes("[已遮蔽]")));
   assert.equal(live.coordination.turns.filter(t=>t.stage==="exchange"&&t.actor===2).length,1);
   assert.deepEqual(live.meeting,missing);
   assert.equal(await readFile(src,"utf8"),original);
@@ -360,6 +369,8 @@ export async function testSpace(call,roster) {
   await call({action:"startFlow",roomId,key:randomUUID(),decision,goal,title:"改名",roster,needProof:true});
   await until(b=>b.flow?.phase==="verify");
   await call({...suggest,index:find("spec.pdf")},409);
+  await call({...suggest,index:find("data.txt")},409);
+  assert.equal(await readFile(join(dir,"data.txt"),"utf8"),"password=notARealPassword");
   await call(suggest);
   const id=(await load()).workspace.changes[0].id;
   assert.equal(await readFile(src,"utf8"),revised);

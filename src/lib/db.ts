@@ -1,6 +1,6 @@
 import { agentSchema,taskSchema,fieldText,roles,qaResult,acceptanceResult,transitionSchema } from "./board-input";
 import {activeProject} from "./projects";
-import {memberHost,hostPrefix} from "./ollama-host";
+import {memberHost,hostPrefix,contextPrefix,storedContext} from "./ollama-host";
 import { prisma, prisma as client } from "./prisma";
 import { createHash, randomBytes } from "crypto";
 import type { Prisma } from "@prisma/client";
@@ -113,10 +113,11 @@ function toAgent(agent: NonNullable<PrismaAgent>): Agent {
     name: agent.name,
     provider: agent.provider as AgentProvider,
     model: agent.model ?? undefined,
+    ollamaContext: storedContext(agent.capabilities.map(c=>c.capability)),
     ollamaHost: agent.provider==="ollama"||agent.capabilities.some(c=>c.capability.startsWith(hostPrefix)) ? memberHost(agent.capabilities.map(c=>c.capability)) : undefined,
     status: agent.status as AgentStatus,
     roles: agent.roles.map((role) => role.role as AgentRole),
-    capabilities: agent.capabilities.map((capability) => capability.capability).filter(c=>!c.startsWith(hostPrefix)),
+    capabilities: agent.capabilities.map((capability) => capability.capability).filter(c=>!c.startsWith(hostPrefix)&&!c.startsWith(contextPrefix)),
     maxConcurrentTasks: agent.maxConcurrentTasks,
     notes: agent.notes ?? undefined,
     hasApiToken: Boolean(agent.apiTokenHash),

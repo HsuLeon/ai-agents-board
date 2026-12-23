@@ -1,3 +1,4 @@
+import {latest} from "./context-budget";
 import {UserError} from "@/lib/reply-stream";
 import {policy} from "./agent-memory";
 import {z} from "zod";
@@ -74,15 +75,15 @@ async function analyze(m:Meeting,i:number,snap:Snapshot,member:Member,signal:Abo
     {type:"string",minLength:k==="questions"?0:2,maxLength:reading?800:k==="findings"?1200:600}]));
   const format={type:"object",properties,required:keys,additionalProperties:false};
   const budget=Math.max(10,Math.floor(28000/s.segments.length));
-  const prompt=prefix.concat(reading?[
+  const prompt=(fraction:number)=>prefix.concat(reading?[
     JSON.stringify(sections),
     "逐段描述實際內容、疑點與需求關聯，每段 120 字以內。空檔請註明。僅輸出 JSON，每段都要有獨立的非空摘要。欄位必須為 "+keys.join("、")+"。"
   ]:[
-    "各段閱讀筆記（過長時以節錄顯示）",
-    ...s.segments.map(p=>reference(s,p).slice(-80)+" "+r.notes[p.key].slice(0,budget)),
+    fraction<1?"各段筆記僅提供部分，不得聲稱已完整查證。":"各段閱讀筆記（過長時以節錄顯示）",
+    ...latest(s.segments,fraction).map(p=>reference(s,p).slice(-80)+" "+r.notes[p.key].slice(0,budget)),
     '根據筆記提出精簡準備報告，不逐檔重述。summary 以 150 字內說明整體理解，findings 選 3 個具檔名行號的關鍵發現，合計 450 字內，questions 以 150 字內列出待釐清事項，無則填「目前無」。可進入討論才填 ready=true。只輸出 JSON {"summary":"摘要","findings":"具體發現","questions":"目前無","ready":true}。'
   ]).join("\n");
-  const {body}=await complete(member,prompt,signal,{roomId:m.roomId,purpose:"full"},format);
+  const {body}=await complete(member,keep=>prompt(Math.max(keep.notes,0.25)),signal,{roomId:m.roomId,purpose:"full",repeated:r.attempts>0,label:reading?"閱讀分段":"準備報告"},format);
   if(!body.trim())throw new UserError("模型回傳空白內容。");
   const raw=JSON.parse(body.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,""));
   if(reading) {

@@ -97,21 +97,24 @@ global.fetch = async (url, init) => {
   }
   if (!String(url).endsWith(":11434/api/chat")) return originalFetch(url,init);
   const body=JSON.parse(init.body);
+  if(body.stream!==true)throw Error("Expected all Ollama requests to stream");
+  const emitReply=part=>Response.json({...part,done:true,prompt_eval_count:100,eval_count:20});
   if(body.model==="fixture")return (await import("./check-inquiry.mjs")).inquiryReply(body);
   const prompt = body.messages[0].content;
+  if(prompt.includes("CTX-LATEST")&&(body.options?.num_ctx!==16384||prompt.includes("PREVIOUS-0")||prompt.includes("not-a-real-credential")||!prompt.includes("getToken()")))throw Error("context or masking failure");
   if(prompt.startsWith("你是")&&prompt.includes("只決定下一步唯讀查證")&&prompt.includes("SINGLE-LOOKUP")){
     const query=prompt.includes("new.cpp")?{tool:"finish"}:{tool:"search_code",terms:["LiveOnlyMarker"]};
-    return Response.json({message:{content:JSON.stringify(query)}});
+    return emitReply({message:{content:JSON.stringify(query)}});
   }
   if(prompt.includes("本次是單人唯讀調查")&&prompt.includes("SINGLE-LOOKUP")){
-    if(!prompt.includes("new.cpp")||prompt.includes("unsafe.h"))throw Error("wrong source or secret");
-    return Response.json({message:{content:"new.cpp verified"},done:true});
+    if(!prompt.includes("new.cpp")||prompt.includes("test-fixture-only"))throw Error("wrong source or secret");
+    return emitReply({message:{content:"new.cpp verified"},done:true});
   }
   if(prompt.startsWith("自主判斷")){
-    if(!JSON.parse(init.body).format||JSON.parse(init.body).stream)throw Error("missing schema");
+    if(!body.format||!body.stream)throw Error("missing schema");
     const current=prompt.split("本次問題\n").at(-1).split("\n只輸出 JSON")[0];
     const decision=current.includes("team-choice")?{mode:"coordinate",text:"需要交叉確認"}:{mode:"answer",text:"回答一次",reason:"已有足夠資訊"};
-    return Response.json({message:{content:current.includes("bad-intent")?"broken":JSON.stringify(decision)}});
+    return emitReply({message:{content:current.includes("bad-intent")?"broken":JSON.stringify(decision)}});
   }
   if(prompt.startsWith("主持人協調 · ")){
     if(!body.stream||!body.format)throw Error("Expected structured stream");
@@ -126,7 +129,7 @@ global.fetch = async (url, init) => {
       {message:{content:content.slice(4)},done:true}
     ].map(row=>JSON.stringify(row)).join("\n"));
   }
-  if(JSON.parse(init.body).stream){
+  if(!body.format&&!prompt.startsWith("團隊討論 · ")&&!prompt.startsWith("僅提出修改建議")&&!prompt.includes("現在只完成這一步")){
     const text=prompt.includes("HOST-CHECK")?new URL(url).hostname:prompt.startsWith("會中提問 · ")?prompt.split("\n")[0]+" 已回答":"串流完成";
     const encoder=new TextEncoder();
     return new Response(new ReadableStream({
@@ -134,13 +137,17 @@ global.fetch = async (url, init) => {
         const emit=part=>out.enqueue(encoder.encode(JSON.stringify(part)+"\n"));
         emit({message:{thinking:"不公開的內容"},done:false});
         emit({message:{content:text.slice(0,2)},done:false});
-        if(prompt.includes("STREAM-CHECK"))await new Promise(resolve=>setTimeout(resolve,800));
-        emit({message:{content:text.slice(2)},done:true});
+        if(prompt.includes("STREAM-CHECK"))await new Promise(resolve=>{
+          const timer=setTimeout(resolve,800);
+          init.signal.addEventListener("abort",()=>{clearTimeout(timer);resolve();},{once:true});
+        });
+        if(init.signal.aborted){out.error(init.signal.reason);return;}
+        emit({message:{content:text.slice(2)},done:true,prompt_eval_count:120,eval_count:4});
         out.close();
       }
     }),{headers:{"Content-Type":"application/x-ndjson"}});
   }
-  if(prompt.startsWith("會中提問 · "))return Response.json({message:{content:prompt.split("\n")[0]+" 已回答"}});
+  if(prompt.startsWith("會中提問 · "))return emitReply({message:{content:prompt.split("\n")[0]+" 已回答"}});
   if(prompt.startsWith("會前準備 · ")) {
     const {format}=JSON.parse(init.body);
     if(prompt.includes("hold-for-pause")){
@@ -148,21 +155,21 @@ global.fetch = async (url, init) => {
       await new Promise(resolve=>init.signal.addEventListener("abort",resolve,{once:true}));
     }
     if(prompt.includes("delayed-reader"))await new Promise(resolve=>setTimeout(resolve,350));
-    if(prompt.includes("reader-failure")&&prompt.includes("你是 ENGINEER"))return Response.json({message:{content:"{}"}});
+    if(prompt.includes("reader-failure")&&prompt.includes("你是 ENGINEER"))return emitReply({message:{content:"{}"}});
     const report=prompt.startsWith("會前準備 · 就緒報告");
     if(report&&prompt.includes("report-retry")&&prompt.includes("你是 ENGINEER")&&retryReport){
       retryReport=false;
-      return Response.json({message:{content:'{"summary":"摘要","questions":"","ready":true}'}});
+      return emitReply({message:{content:'{"summary":"摘要","questions":"","ready":true}'}});
     }
     const data=report?{summary:"理解來源",findings:prompt.includes("report-retry")?"已檢查程式與文件".repeat(110):"已檢查程式與文件",questions:"目前無",ready:true}:
       Object.fromEntries(format.required.map(k=>[k,"完成分段 "+k]));
-    return Response.json({message:{content:JSON.stringify(data)}});
+    return emitReply({message:{content:JSON.stringify(data)}});
   }
-  if(prompt.startsWith("僅提出修改建議"))return Response.json({message:{content:JSON.stringify({edits:[{find:"oldValue",replace:"newValue"}]})}});
+  if(prompt.startsWith("僅提出修改建議"))return emitReply({message:{content:JSON.stringify({edits:[{find:"oldValue",replace:"newValue"}]})}});
   if(prompt.startsWith("團隊討論 · ")) {
     const [header,actor]=prompt.split("\n");
     const round=Number(header.match(/第 (\d+)/)[1]);
-    const answer=content=>Response.json({message:{content:typeof content==="string"?content:JSON.stringify(content)}});
+    const answer=content=>emitReply({message:{content:typeof content==="string"?content:JSON.stringify(content)}});
     if(prompt.includes("slow-run")) await new Promise(r=>setTimeout(r,700));
     if(header.includes("釐清需求")) return answer({brief:"需求摘要",question:prompt.includes("need-info")&&!prompt.includes("補充說明")?"請補充規模":""});
     if(header.includes("獨立提案")) return answer(prompt.includes("initial-answer")?"LEAK":"initial-answer "+actor);
@@ -188,13 +195,14 @@ global.fetch = async (url, init) => {
     }
     if(stage.includes("請為 solve")) content='```json\n[{"input":1,"expected":2},{"input":-2,"expected":-1}]\n```';
     if(stage.includes("審核最新") && !prompt.includes("本次工作區已核對的原始碼")) content="REVISE missing file";
-    return Response.json({message:{content}});
+    return emitReply({message:{content}});
   }
   if (prompt.includes("stop-check")) await new Promise(resolve=>setTimeout(resolve,900));
   if (prompt.includes("fail-check") && fail) {fail = false;return new Response("",{status:503});}
   if (stage.includes("逐項核對") && !prompt.includes("reverified")) {
-    return Response.json({message:{content:"UNVERIFIED test"}});
+    return emitReply({message:{content:"UNVERIFIED test"}});
   }
+  if(prompt.includes("fail-check")&&stage.includes("審核最新")&&!prompt.includes("token = getToken()"))throw Error("source statement missing during review");
   const revise = stage.includes("審核最新") && !prompt.includes("REVISE test");
-  return Response.json({message:{content:revise?"REVISE test":"PASS integration test"}});
+  return emitReply({message:{content:revise?"REVISE test":prompt.includes("fail-check")?"PASS integration test token = getToken();":"PASS integration test"}});
 };

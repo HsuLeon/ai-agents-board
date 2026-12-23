@@ -1,3 +1,6 @@
+import {alive} from "./model-activity";
+import {latest,type Budget} from "./context-budget";
+import {redact} from "./secret";
 import {UserError} from "@/lib/reply-stream";
 import {priorReplies} from "./clarification-store";
 import {research} from "./inquiry";
@@ -129,7 +132,7 @@ function pause(m:Meeting,note:string) {
 
 export async function currentMeeting(roomId:string) {
   const m=await readMeeting(roomId);
-  if(m?.phase!=="running" || Date.now()-m.since<6000 || (jobs.has(m.id) && Date.now()-m.since<300000)) return m;
+  if(m?.phase!=="running" || Date.now()-m.since<6000 || alive(jobs.get(m.id),m.since)) return m;
   const stopped=await pause(m,"服務曾重啟或模型逾時，請從這一步繼續。");
   if(stopped) jobs.get(m.id)?.abort();
   return stopped??readMeeting(roomId);
@@ -171,7 +174,7 @@ export async function openMeeting(data:z.infer<typeof openSchema>,team:Member[])
     if(space?.local)await restrictRoom(roomId,tx);
     const recent=await tx.chatMessage.findMany({where:{roomId,OR:[{source:null},{source:{not:"已取代"}}]},orderBy:{id:"desc"},take:16,select:{author:true,body:true}});
     const m:Meeting={id:crypto.randomUUID(),roomId,revision:(old?.revision??0)+1,settings,participants,
-      context:recent.reverse().map(r=>r.author+"　"+r.body.slice(0,1500)).join("\n").slice(-6000),
+      context:recent.reverse().map(r=>r.author+"　"+redact(r.body).text.slice(0,1500)).join("\n").slice(-6000),
       topic,brief:"",round:0,cursor:0,stage:"clarify",phase:"running",note:"",calls:0,localCalls:0,readingCalls:0,localReadingCalls:0,since:Date.now(),
       previous:[],current:[],plans:[],ballots:[]};
     if(old?.prep)await remember(tx,old);
@@ -221,12 +224,12 @@ async function step(m:Meeting,signal:AbortSignal) {
   if(!claimed || signal.aborted) return null;
   try {
     const agent=member as Member;
-    const memory=await personalContext(m.roomId,agent,sharing,space?.version,false);
-    const notes=[limited?"":member.notes,memory?"個人記憶（僅供參考）"+memory:"",
-      !limited&&claimed.prep?"我的會前筆記（僅供參考）"+Object.values(claimed.prep.readers[m.cursor].notes).join("\n").slice(0,7000):""].filter(Boolean).join("\n");
+    const personal=await personalContext(m.roomId,agent,sharing,space?.version,false);
+    const notes=(keep:Budget)=>[limited?"":member.notes,personal(keep)?"個人記憶（僅供參考）"+personal(keep):"",
+      !limited&&claimed.prep?"我的會前筆記（僅供參考）"+latest(Object.values(claimed.prep.readers[m.cursor].notes),keep.notes).join("\n").slice(0,7000):""].filter(Boolean).join("\n");
     const view=limited?{...claimed,prep:undefined,context:""}:claimed;
     const evidence=claimed.participants.every(isLocalParticipant)&&["clarify","options","propose","critique","revise"].includes(m.stage)?await research(m.roomId,agent,m.topic+"\n"+m.brief,signal,sharing.revision):"";
-    const {body,model}=await complete(agent,agenda(view,notes)+evidence,signal,{roomId:m.roomId,purpose:"discussion",revision:sharing.revision},localFormat(claimed));
+    const {body,model}=await complete(agent,keep=>agenda({...view,context:latest(view.context.split("\n"),keep.history).join("\n")},notes(keep))+(keep.evidence||!evidence?evidence:"\n調查證據因篇幅省略，須標明未驗證。"),signal,{roomId:m.roomId,purpose:"discussion",retry:true,label:"團隊討論",revision:sharing.revision},localFormat(claimed));
     if(signal.aborted) return null;
     const next=structuredClone(claimed);
     const output=applyAnswer(next,actor,body.slice(0,12000));

@@ -159,7 +159,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
             </div>
 
             <div className="grid-two">
-              <AdminModel providers={providers} initial={agent.provider} model={agent.model} host={agent.ollamaHost}/>
+              <AdminModel providers={providers} initial={agent.provider} model={agent.model} host={agent.ollamaHost} context={agent.ollamaContext}/>
               <div className="field">
                 <label htmlFor="status">狀態</label>
                 <select id="status" name="status" defaultValue={agent.status}>

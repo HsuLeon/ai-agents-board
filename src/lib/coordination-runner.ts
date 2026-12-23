@@ -1,3 +1,4 @@
+import {full,type Budget} from "./context-budget";
 import {UserError} from "@/lib/reply-stream";
 import {priorReplies} from "./clarification-store";
 import {clarificationContext} from "./clarification";
@@ -218,16 +219,19 @@ async function step(c:Coordination,signal:AbortSignal){
     }
     memory=parts.filter(Boolean).join("\n");
   }
-  const {prompt,format}=buildPrompt(c,refs,memory);
+  const base=buildPrompt(c,refs,memory,full);
+  const {format}=base;
+  const render=(keep:Budget)=>keep.history===1&&keep.notes===1&&keep.evidence===1?base.prompt:
+    buildPrompt(c,refs,keep.notes?memory:(c.restricted?entry?.approved??"": [a.notes,entry?.pin,entry?.approved].filter(Boolean).join("\n")),keep).prompt;
   signal.throwIfAborted();
   const claimed=await advance(c,{...c,local:c.local+Number(local),cloud:c.cloud+Number(!local)});
   if(!claimed)return null;
   try{
     signal.throwIfAborted();
-    const evidence=c.liveSearch&&!c.shared&&c.stage==="exchange"?await research(c.roomId,a,[c.topic.slice(0,1800),c.queue[0].question.slice(0,1400),JSON.stringify(c.investigation?.result?.matches.map(m=>({term:m.term,count:m.count,provided:m.provided})))].join("\n"),signal,sharing.revision,true):"";
+    const evidence=c.liveSearch&&!c.shared&&c.stage==="exchange"?await research(c.roomId,a,[c.topic,c.queue[0].question,JSON.stringify(c.investigation?.result?.matches.map(m=>({term:m.term,count:m.count,provided:m.provided})))].join("\n"),signal,sharing.revision,true):"";
     if(local)reportActivity(claimed,"waiting");
-    const {body}=await complete(a,prompt+evidence,signal,
-      {roomId:c.roomId,purpose:"discussion",revision:sharing.revision},format,
+    const {body}=await complete(a,keep=>render(keep)+(keep.evidence?evidence:evidence?"\n補充調查因篇幅略去，請註明限制。":""),signal,
+      {roomId:c.roomId,purpose:"discussion",label:"協調 · "+stages[c.stage],repeated:!!claimed.note,revision:sharing.revision},format,
       local ? event=>reportActivity(claimed,event.stage) : undefined);
     signal.throwIfAborted();
     await context(claimed,prisma);

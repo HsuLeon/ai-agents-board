@@ -36,7 +36,9 @@ export function ModelPicker({provider,current,local}:{provider:string;current?:s
   </>;
 }
 
-export function OllamaPicker({initial,current,known=[]}:{initial?:string;current?:string;known?:OllamaConnection[]}){
+export function OllamaPicker({initial,current,known=[],context}:{context?:number;initial?:string;current?:string;known?:OllamaConnection[]}){
+  const sizes=[8192,16384,32768,65536,131072,262144];
+  const [size,setSize]=useState(context?(sizes.includes(context)?String(context):"*"):"");
   const original=initial??known[0]?.ollamaHost??"127.0.0.1";
   const [host,setHost]=useState(original);
   const [attempt,retry]=useState(0);
@@ -82,6 +84,15 @@ export function OllamaPicker({initial,current,known=[]}:{initial?:string;current
     <label className="field" htmlFor="model">模型
       <ModelPicker key={address} provider="ollama" current={initial===address?current:undefined} local={models}/>
     </label>
+    <label className="field">上下文長度（tokens）
+      <select name={size==="*"?undefined:"ollamaContext"} value={size} onChange={e=>setSize(e.target.value)}>
+        <option value="">沿用 Ollama 主機設定</option>
+        {sizes.map(n=><option key={n} value={n}>{n/1024}K · {n.toLocaleString()}</option>)}
+        <option value="*">自訂</option>
+      </select>
+    </label>
+    {size==="*"&&<input type="number" aria-label="自訂上下文" name="ollamaContext" required min={1024} max={262144} defaultValue={context}/>}
+    <small>{size?"限此成員，較大的上下文需要更多記憶體。":"主機上限未知，不強制裁切。指定長度後可預留輸出空間。"}</small>
   </>;
 }
 
@@ -122,7 +133,7 @@ export function AdminRoles({caps,initial}:{caps:string[];initial:string[]}) {
   </>;
 }
 
-export function AdminModel({providers,initial,model,host}:{providers:string[];initial:string;model?:string;host?:string}) {
+export function AdminModel({providers,initial,model,host,context}:{context?:number;providers:string[];initial:string;model?:string;host?:string}) {
   const [provider,setProvider]=useState(initial);
   return <>
     <div className="field"><label htmlFor="provider">模型來源</label>
@@ -130,7 +141,7 @@ export function AdminModel({providers,initial,model,host}:{providers:string[];in
         {providers.map(p=><option key={p} value={p}>{label(p)}</option>)}
       </select>
     </div>
-    {provider==="ollama"?<OllamaPicker initial={host} current={initial===provider?model:undefined}/>:<div className="field"><label htmlFor="model">模型</label>
+    {provider==="ollama"?<OllamaPicker context={context} initial={host} current={initial===provider?model:undefined}/>:<div className="field"><label htmlFor="model">模型</label>
       <ModelPicker key={provider} provider={provider} current={initial===provider?model:undefined}/>
     </div>}
   </>;

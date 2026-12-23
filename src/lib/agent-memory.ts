@@ -1,3 +1,5 @@
+import {latest,type Budget} from "./context-budget";
+import {redact} from "./secret";
 import type {Prisma} from "@prisma/client";
 import {prisma} from "./prisma";
 import {z} from "zod";
@@ -57,10 +59,11 @@ export function limitedQuestion(a:Member,question:string,sharing:Policy){
 }
 export async function personalContext(roomId:string,a:Member,sharing:Policy,version?:string,history=true){
   const entry=sharing.entries.find(e=>e.id===a.id);
-  if(a.provider!=="ollama"&&sharing.mode!=="full")return entry?.approved||"";
+  if(a.provider!=="ollama"&&sharing.mode!=="full")return (_keep:Budget)=>entry?.approved||"";
   const saved=await recall(roomId,a.id);
   const recent=history?await prisma.chatMessage.findMany({where:{roomId,agentId:a.id},orderBy:{id:"desc"},take:6,select:{body:true}}):[];
-  return [entry?.pin,entry?.approved,saved&&saved.version===version?
+  const historyRows=recent.reverse().map(r=>redact(r.body).text.slice(0,700));
+  return (keep:Budget)=>[entry?.pin,entry?.approved,keep.notes&&saved&&saved.version===version?
     "同版快照的歷次分析（以目前需求為準）\n"+(saved.report??Object.values(saved.notes).join("\n").slice(0,4500)):"",
-    ...recent.reverse().map(r=>r.body.slice(0,700))].filter(Boolean).join("\n");
+    ...latest(historyRows,keep.history)].filter(Boolean).join("\n");
 }
