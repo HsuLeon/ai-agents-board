@@ -26,7 +26,16 @@ export type CoordinationActivity = {
   stage:"waiting"|"thinking"|"writing";
   started:number;
 };
+export type DraftItem={
+  owner:number;
+  deliverable:string;
+  acceptance:string;
+  prerequisite:string;
+  approvedAt?:number;
+};
 export type Coordination={
+  wantsTasks?:boolean;
+  items?:DraftItem[];
   id:string;roomId:string;revision:number;anchor:number;sourceIds:number[];topic:string;
   members:Seat[];omitted:string[];candidates:number[];groupIds?:number[];restricted:boolean;version?:string;policyRevision:number;shared:boolean;meetingId?:string;
   phase:"running"|"paused"|"cancelled"|"done";stage:keyof typeof stages;
@@ -74,7 +83,7 @@ export function unanimous(c:Coordination){
 }
 export type QuestionTarget={
   id:string;source:string;version?:string;meetingId?:string;sharingRevision?:number;
-  auto?:boolean;suggestion?:string;
+  auto?:boolean;suggestion?:string; replaces?:number; investigationScope?:string;
 };
 export function suggestedHost(targets:string):QuestionTarget|undefined{
   const list:QuestionTarget[]=JSON.parse(targets);

@@ -1,3 +1,4 @@
+import { requireOperator } from "@/lib/operator";
 import {activeProject} from "@/lib/projects";
 import { label, stage } from "@/lib/ui-text";
 import { revalidatePath } from "next/cache";
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic";
 
 async function scanAction(projectId:string) {
   "use server";
+  await requireOperator();
 
   await scanWatchdog(new Date(),projectId);
   revalidatePath("/watchdog");

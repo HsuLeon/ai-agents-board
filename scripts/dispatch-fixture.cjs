@@ -1,3 +1,4 @@
+let failContext=true;
 let reportTimeouts=2;
 let firstTimeout=true;
 async function coordinateReply(prompt){
@@ -42,7 +43,8 @@ async function coordinateReply(prompt){
   }
   const rulings=Object.fromEntries(data.需要裁決.map(key=>[key,{action:"accept",reason:"納入相容性驗證"}]));
   if(topic.includes("omit")&&!prompt.includes("自動重試一次"))return {resolution:"錯誤",reason:"缺項",risks:"無",next:"無",rulings:{},decisions:[]};
-  return {resolution:"先做原型",reason:"成本較低",risks:"需要驗證",next:"規劃相容性測試",rulings,
+  return {items:topic.includes("派工草案")?[1,2].map(owner=>({owner,deliverable:"查證 "+owner,acceptance:"提供行號",prerequisite:"無"})):[],
+    resolution:"先做原型",reason:"成本較低",risks:"需要驗證",next:"規劃相容性測試",rulings,
     decisions:topic.includes("cost")?[{category:"cost",question:"是否核准採購測試設備？"}]:[]};
 }
 // Capture only the synthetic CLI used by the isolated test database.
@@ -68,10 +70,23 @@ cp.execFile=function(file,args,options,cb){
 };
 require("node:module").syncBuiltinESMExports();
 // Used only by the isolated Next process spawned for --dispatch.
+const published=new Set();
 const originalFetch = global.fetch;
 let fail = true;
 let retryReport=true;
 global.fetch = async (url, init) => {
+  if(String(url).startsWith("http://board-notify.invalid/")){
+    if(String(url).endsWith("/publish")){
+      const event=JSON.parse(JSON.parse(init.body).payload);
+      if(!event.eventId || "reason" in event)throw Error("invalid wake signal");
+      if(!published.has(event.eventId)){
+        published.add(event.eventId);
+        return new Response("",{status:503});
+      }
+      return Response.json({routed:true});
+    }
+    return Response.json({});
+  }
   if(String(url).endsWith(":11434/api/tags")){
     const host=new URL(url).hostname;
     if(host==="10.0.0.9")return new Response("",{status:503});
@@ -84,6 +99,14 @@ global.fetch = async (url, init) => {
   const body=JSON.parse(init.body);
   if(body.model==="fixture")return (await import("./check-inquiry.mjs")).inquiryReply(body);
   const prompt = body.messages[0].content;
+  if(prompt.startsWith("你是")&&prompt.includes("只決定下一步唯讀查證")&&prompt.includes("SINGLE-LOOKUP")){
+    const query=prompt.includes("new.cpp")?{tool:"finish"}:{tool:"search_code",terms:["LiveOnlyMarker"]};
+    return Response.json({message:{content:JSON.stringify(query)}});
+  }
+  if(prompt.includes("本次是單人唯讀調查")&&prompt.includes("SINGLE-LOOKUP")){
+    if(!prompt.includes("new.cpp")||prompt.includes("unsafe.h"))throw Error("wrong source or secret");
+    return Response.json({message:{content:"new.cpp verified"},done:true});
+  }
   if(prompt.startsWith("自主判斷")){
     if(!JSON.parse(init.body).format||JSON.parse(init.body).stream)throw Error("missing schema");
     const current=prompt.split("本次問題\n").at(-1).split("\n只輸出 JSON")[0];
@@ -92,6 +115,10 @@ global.fetch = async (url, init) => {
   }
   if(prompt.startsWith("主持人協調 · ")){
     if(!body.stream||!body.format)throw Error("Expected structured stream");
+    if(failContext && prompt.includes("qa-context-400") && prompt.split(" · ")[1]==="exchange" && /你是 3 號/.test(prompt)){
+      failContext=false;
+      return Response.json({error:"input length 16985 exceeds context length 16384 INTERNAL"},{status:400});
+    }
     const content=JSON.stringify(await coordinateReply(prompt));
     return new Response([
       {message:{thinking:"private reasoning"},done:false},

@@ -15,6 +15,7 @@ export const activeWorkerStatuses: AgentWorkStatus[] = [
 ];
 
 export const capacityWorkerStatuses: AgentWorkStatus[] = [
+  "assigned", "acknowledged",
   "claimed",
   "in_progress",
   "progress_reported",

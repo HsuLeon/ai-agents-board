@@ -66,7 +66,7 @@ model Agent {
   status             String             @default("active")
   maxConcurrentTasks Int                @default(1)
   notes              String?
-  apiTokenHash       String?
+  apiTokenHash       String? @unique
   tokenLastUsedAt    DateTime?
   roles              AgentRoleRecord[]
   capabilities       AgentCapability[]
@@ -83,6 +83,10 @@ model Agent {
 }
 
 model AgentEvent {
+  @@index([targetAgentId, acknowledgedAt])
+  @@index([publishStatus, createdAt])
+  attempts Int @default(0)
+  claimedAt DateTime?
   id             String    @id @default(uuid())
   type           String
   targetAgentId  String?
@@ -135,7 +139,7 @@ model ProjectWorkspace {
 }
 
 model RoomMemory {
-  uid String @unique @default(dbgenerated("gen_random_uuid()::text"))
+  uid String @unique @default(dbgenerated("(gen_random_uuid())::text"))
   ordinal BigInt @unique @default(autoincrement())
   roomId String
   slot String
@@ -178,6 +182,7 @@ model ChatMessage {
 }
 
 model Task {
+  revision Int @default(0)
   projectId String
   project Project @relation(fields:[projectId],references:[id],onDelete:Cascade)
   @@index([projectId])
@@ -263,6 +268,8 @@ model TaskComment {
 }
 
 model TaskLease {
+  @@unique([taskId, agentId])
+  @@index([agentId, status])
   id              String    @id @default(uuid())
   taskId          String
   agentId         String
@@ -290,6 +297,7 @@ model TaskTransition {
 }
 
 model TaskArtifact {
+  @@index([taskId])
   id               String   @id @default(uuid())
   taskId           String
   createdByAgentId String?

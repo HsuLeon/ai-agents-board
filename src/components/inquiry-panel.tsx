@@ -33,7 +33,7 @@ export function InquiryPanel(){
   {busy&&<p role="status">正在檢查資料與來源版本…</p>}
   <select disabled={busy} value={page?.id??""} aria-label="選擇調查" onChange={e=>e.target.value?void refresh(e.target.value):show(undefined)}>
    <option value="">{entries.length?"選一筆調查檢視證據":"本串尚無新調查"}</option>
-   {entries.map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString("zh-TW")} · {r.actor} · {r.request.terms.join(" / ")||r.request.path||r.request.tool} · {r.summary.total} 筆</option>)}
+   {entries.map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString("zh-TW")} · {r.actor} · {r.id.slice(0,8)} · {r.request.terms.join(" / ")||r.request.path||r.request.tool} · {r.summary.total} 筆</option>)}
   </select>
   {page&&<>
    <p>{entries.find(x=>x.id===page.id)?.purpose} · {page.id}<br/>掃描 {page.scanned} 份 · 略過 {page.skipped} 項 · {page.limited?"部分結果 · "+page.reason:"此範圍已查完"} · 共 {page.total} 筆</p>

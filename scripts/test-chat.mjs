@@ -18,10 +18,12 @@ execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","d
 const client=new PrismaClient({datasourceUrl:url.href});
 await client.project.create({data:{name:"test"}});
 const dispatch = process.argv.includes("--dispatch");
-if(dispatch)env.AAB_CLAUDE_BIN="aab-test-claude-stub";
-const app = spawn(process.execPath, [...(dispatch ? ["--require","./scripts/dispatch-fixture.cjs"] : []), "node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3329"],
+if(dispatch)Object.assign(env,{AAB_CLAUDE_BIN:"aab-test-claude-stub",AAB_CODEX_BIN:"aab-test-codex-stub",
+  RABBITMQ_MANAGEMENT_URL:"http://board-notify.invalid",RABBITMQ_USERNAME:"fixture",RABBITMQ_PASSWORD:"fixture"});
+const port=process.argv.includes("--board-only")?"3330":"3329";
+const app = spawn(process.execPath, [...(dispatch ? ["--require","./scripts/dispatch-fixture.cjs"] : []), "node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p",port],
   {env, stdio: ["ignore","pipe","inherit"], windowsHide:true});
-const base = "http://127.0.0.1:3329";
+const base = "http://127.0.0.1:"+port;
 async function call(data, expected=200, origin=base) {
   const res = await fetch(base+"/api/chat", {method:"POST", headers:{"content-type":"application/json","x-board-chat":"1", origin},body:JSON.stringify(data)});
   const body = await res.json();
@@ -38,6 +40,17 @@ try {
       throw Error("Timeout");
     })()
   ]);
+  if(!process.argv.includes("--board-only")){
+    await runChat();
+  }
+  if(dispatch)await (await import("./check-board-api.mjs")).testBoard(base,client);
+} finally {
+  app.kill();
+  await client.$executeRawUnsafe('DROP SCHEMA "'+schema+'" CASCADE');
+  await client.$disconnect();
+}
+
+async function runChat(){
   assert.equal((await call({action:"load"})).rooms.length,0);
   await call({action:"load"},403,"https://example.org");
   const health = await call({action:"health"});
@@ -170,8 +183,4 @@ try {
   console.log("Archive isolation, restore, confirmation and task retention passed");
   if (dispatch) await (await import("./test-dispatch.mjs")).testDispatch(call,base);
   console.log("Chat smoke test passed");
-} finally {
-  app.kill();
-  await client.$executeRawUnsafe('DROP SCHEMA "'+schema+'" CASCADE');
-  await client.$disconnect();
 }

@@ -1,3 +1,5 @@
+See [current connection instructions](lan-deployment.md) before configuring a remote worker. Use an authenticated tunnel to the worker-only port.
+
 # Worker Adapter Spec
 
 An adapter is the small program running beside a real AI tool such as Codex, Claude, or OpenClaw. It connects the tool to AI Agents Board.
@@ -11,7 +13,7 @@ The adapter owns the runtime loop:
 1. Authenticate to AI Agents Board.
 2. Pull current work.
 3. Pull available work if idle.
-4. Acknowledge and claim a task.
+4. Claim and acknowledge a task.
 5. Build a prompt or command input for the local AI tool.
 6. Run the local AI tool.
 7. Send heartbeat while work is active.
@@ -33,7 +35,7 @@ Those belong in AI Agents Board.
 ## Environment
 
 ```powershell
-$env:AAB_BASE_URL="http://192.168.1.10:3000"
+$env:AAB_BASE_URL="http://127.0.0.1:3301"
 $env:AAB_AGENT_TOKEN="aab_xxx"
 $env:AAB_WORKSPACE="D:\Projects\some-repo"
 ```
@@ -59,8 +61,8 @@ GET /api/agents/me/tasks/current
 if no current task:
   GET /api/agents/me/tasks/available
 
-POST /api/tasks/:id/acknowledge
 POST /api/tasks/:id/claim
+POST /api/tasks/:id/acknowledge
 
 while working:
   POST /api/tasks/:id/heartbeat

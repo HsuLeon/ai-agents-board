@@ -7,12 +7,13 @@ import { mkdtemp, rmdir } from "node:fs/promises";
 import {checkedHost,legacyHost} from "./ollama-host";
 import { type Member, type Catalog, type Health, type Source } from "./chat";
 
-import {ollamaAnswer,type Progress} from "./reply-stream";
+import {secret} from "./secret";
+import {UserError, OllamaIdleError, modelFailure, ollamaAnswer,type Progress} from "./reply-stream";
 import {policy} from "./agent-memory";
 import {info} from "./space-store";
 
 type Access={roomId:string} & ({purpose:"full"}|{purpose:"question"|"discussion";revision:number});
-export class SharingChanged extends Error {
+export class SharingChanged extends UserError {
   constructor(){super("分享設定或工作區限制已變更，請重新確認。");}
 }
 
@@ -36,8 +37,8 @@ function ollamaEndpoint(host: string, endpoint: "tags" | "chat") {
 export async function testOllamaHost(input:string,model?:string){
   const host=checkedHost(input.trim());
   const connection=await installedModels(host);
-  if(!connection.ollamaReachable)throw Error("無法連線到 "+host+":11434，請檢查 IP 與 Ollama 服務。");
-  if(model&&!connection.models.includes(model))throw Error(host+" 沒有此模型，請重新測試並選擇模型。");
+  if(!connection.ollamaReachable)throw new UserError("無法連線到 "+host+":11434，請檢查 IP 與 Ollama 服務。");
+  if(model&&!connection.models.includes(model))throw new UserError(host+" 沒有此模型，請重新測試並選擇模型。");
   return connection;
 }
 const localClaude = join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude");
@@ -104,7 +105,7 @@ function cli(source: Exclude<Source, "ollama">, args: string[], input = "", sign
       ...options, encoding: "utf8", signal,
       timeout: input ? 180000 : 12000, maxBuffer: 2 * 1024 * 1024
     }, (error, stdout, stderr) => {
-      if (error) reject(new Error("CLI 執行失敗，請確認登入狀態、模型名稱及方案額度。"));
+      if (error) reject(new UserError("CLI 執行失敗，請確認登入狀態、模型名稱及方案額度。"));
       else resolve({ stdout, stderr });
     });
     child.stdin?.on("error", () => {}).end(input);
@@ -151,15 +152,16 @@ export async function checkHealth(team:Member[]):Promise<Health>{
   return {codex,claude,hosts,...hosts[0]};
 }
 
-export async function complete(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object, progress?:(event:Progress)=>void) {
+async function requestModel(agent: Member, prompt: string, signal: AbortSignal, access:Access, format?:object, progress?:(event:Progress)=>void) {
   const {provider, model} = agent;
-  if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new Error("模型名稱格式不正確。");
+  if(secret.test(prompt))throw new UserError("內容疑似含有憑證，已停止傳送。請檢查本次訊息、引用資料及成員記憶。");
+  if (model && !/^[\w][\w./:-]{0,119}$/.test(model)) throw new UserError("模型名稱格式不正確。");
   if (provider === "ollama") {
     const host = checkedHost(agent.ollamaHost??legacyHost());
     const connection = await installedModels(host);
-    if (!connection.ollamaReachable) throw new Error("無法連線到 Ollama 主機 " + host + ":11434。");
+    if (!connection.ollamaReachable) throw new UserError("無法連線到 Ollama 主機 " + host + ":11434。");
     if (!model || !connection.models.includes(model)) {
-      throw new Error("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
+      throw new UserError("請選擇 Ollama 主機 " + host + " 上已安裝的模型。");
     }
     if(access.purpose==="question"&&!format)return ollamaAnswer(ollamaEndpoint(host,"chat"),model,prompt,signal,progress);
     if(access.purpose==="discussion"&&format&&progress)
@@ -173,30 +175,30 @@ export async function complete(agent: Member, prompt: string, signal: AbortSigna
         body: JSON.stringify({model, format, stream: false, messages: [{role: "user", content: prompt}]}),
         signal: AbortSignal.any([signal, timeout])
       });
-      if (!response.ok) throw new Error("Ollama 回傳 HTTP "+response.status+"，請檢查模型和可用記憶體。");
+      if (!response.ok) throw await modelFailure(response);
       data = await response.json();
     } catch (error) {
       signal.throwIfAborted();
       const label = "Ollama " + model + " @ " + host;
       if (timeout.aborted || (error instanceof Error && error.name === "TimeoutError"))
-        throw Error(label + " 回覆逾時（等待上限 240 秒）。");
-      if (error instanceof SyntaxError) throw Error(label + " 回傳的 JSON 不完整或格式有誤。");
-      if (error instanceof TypeError) throw Error(label + " 連線中斷，請檢查主機與網路。");
+        throw new UserError(label + " 回覆逾時（等待上限 240 秒）。");
+      if (error instanceof SyntaxError) throw new UserError(label + " 回傳的 JSON 不完整或格式有誤。");
+      if (error instanceof TypeError) throw new UserError(label + " 連線中斷，請檢查主機與網路。");
       throw error;
     }
-    if (data?.done_reason === "length") throw Error("Ollama 已達生成長度上限，回覆被截斷。");
+    if (data?.done_reason === "length") throw new UserError("Ollama 已達生成長度上限，回覆被截斷。");
     if (data?.done === false || typeof data?.message?.content !== "string")
-      throw Error("Ollama 未回傳完整的訊息，請重試。");
+      throw new UserError("Ollama 未回傳完整的訊息，請重試。");
     return {body:data.message.content.trim(), model:data.model || model};
   }
-  if (!await loggedIn(provider)) throw new Error(provider === "codex"
+  if (!await loggedIn(provider)) throw new UserError(provider === "codex"
     ? "請執行 codex login，使用 ChatGPT 登入。" : "請執行 claude auth login，使用 Claude 訂閱登入。");
   const modelArgs = model ? ["--model", model] : [];
   if (provider === "claude") {
     await authorizeCloud(access,signal);
     const {stdout} = await cli(provider, [...claudeFlags,"--output-format","json",...modelArgs], prompt, signal);
     const data=JSON.parse(stdout);
-    if(data.is_error) throw Error("Claude 未完成回覆。");
+    if(data.is_error) throw new UserError("Claude 未完成回覆。");
     return {body:String(data.result??"").trim(),model:Object.keys(data.modelUsage??{}).join(", ")};
   }
   const dir = await mkdtemp(join(tmpdir(), "board-chat-"));
@@ -209,5 +211,22 @@ export async function complete(agent: Member, prompt: string, signal: AbortSigna
     return {body:stdout.trim(),model:stderr.match(/^model:\s*([\w./:-]+)/mi)?.[1]};
   } finally {
     await rmdir(dir).catch(() => {});
+  }
+}
+
+export async function complete(...args:Parameters<typeof requestModel>){
+  try {return await requestModel(...args);}
+  catch(error){
+    const [agent,,signal,access]=args;
+    signal.throwIfAborted();
+    if(error instanceof SharingChanged)throw error;
+    const ref=crypto.randomUUID().slice(0,8);
+    const stage={full:"閱讀或派工",discussion:"討論",question:"提問"}[access.purpose];
+    const source=agent.provider==="ollama"?"Ollama "+(agent.ollamaHost??legacyHost()):agent.provider;
+    const text=error instanceof UserError?error.message:"模型未完成回覆，請檢查服務狀態。";
+    const message=agent.name+" · "+stage+" · "+(agent.model||agent.provider)+" @ "+source+" · "+text+"（"+ref+"）";
+    console.warn("model",ref,agent.id,access.purpose,agent.provider,error instanceof Error?error.name:"unknown",text.match(/HTTP [0-9]{3}/)?.[0]??"");
+    if(error instanceof OllamaIdleError)throw new OllamaIdleError(message);
+    throw new UserError(message);
   }
 }

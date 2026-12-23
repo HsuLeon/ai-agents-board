@@ -1,3 +1,5 @@
+import {qaResult} from "@/lib/board-input";
+import {boardFailure} from "@/lib/board-write";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateAgent } from "@/lib/agent-auth";
@@ -8,23 +10,23 @@ const qaReportSchema = z.object({
   checkedItems: z.array(z.string()).default([]),
   commandsRun: z.array(z.string()).default([]),
   issuesFound: z.array(z.string()).default([]),
-  recommendation: z.enum(["pass", "fail", "needs_human_review"])
+  recommendation: qaResult
 });
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await authenticateAgent(request);
-  if (auth.error) {
-    return auth.error;
-  }
-
-  const body = await request.json().catch(() => ({}));
-  const payload = qaReportSchema.safeParse(body);
-  if (!payload.success) {
-    return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
-  }
-
-  const { id } = await params;
   try {
+    const auth = await authenticateAgent(request);
+    if (auth.error) {
+      return auth.error;
+    }
+
+    const body = await request.json().catch(() => null);
+    const payload = qaReportSchema.safeParse(body);
+    if (!payload.success) {
+      return NextResponse.json({ error: payload.error.flatten() }, { status: 400 });
+    }
+
+    const { id } = await params;
     const report = await submitQaReport({
       taskId: id,
       agentId: auth.agent.id,
@@ -33,6 +35,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     });
     return NextResponse.json({ report }, { status: 201 });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "QA report failed" }, { status: 400 });
+    return boardFailure(error);
   }
 }

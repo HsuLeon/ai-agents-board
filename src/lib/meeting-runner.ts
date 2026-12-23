@@ -1,3 +1,4 @@
+import {UserError} from "@/lib/reply-stream";
 import {priorReplies} from "./clarification-store";
 import {research} from "./inquiry";
 import {legacyHost} from "./ollama-host";
@@ -168,7 +169,7 @@ export async function openMeeting(data:z.infer<typeof openSchema>,team:Member[])
     if(stored.space?.version!==space?.version || stored.restricted!==restricted ||
       stored.changes.some(c=>!c.applied&&!c.reverted))return null;
     if(space?.local)await restrictRoom(roomId,tx);
-    const recent=await tx.chatMessage.findMany({where:{roomId},orderBy:{id:"desc"},take:16,select:{author:true,body:true}});
+    const recent=await tx.chatMessage.findMany({where:{roomId,OR:[{source:null},{source:{not:"已取代"}}]},orderBy:{id:"desc"},take:16,select:{author:true,body:true}});
     const m:Meeting={id:crypto.randomUUID(),roomId,revision:(old?.revision??0)+1,settings,participants,
       context:recent.reverse().map(r=>r.author+"　"+r.body.slice(0,1500)).join("\n").slice(-6000),
       topic,brief:"",round:0,cursor:0,stage:"clarify",phase:"running",note:"",calls:0,localCalls:0,readingCalls:0,localReadingCalls:0,since:Date.now(),
@@ -235,7 +236,7 @@ async function step(m:Meeting,signal:AbortSignal) {
     return await save(claimed,next,...lines);
   } catch(e) {
     if(signal.aborted) return null;
-    const detail=e instanceof Error && /[\u4e00-\u9fff]/.test(e.message)?e.message:"模型逾時或服務中斷，請檢查連線後重試。";
+    const detail=e instanceof UserError?e.message:"模型逾時或服務中斷，請檢查連線後重試。";
     return pause(claimed,actor.name+" · "+stages[m.stage]+" · "+detail);
   }
 }

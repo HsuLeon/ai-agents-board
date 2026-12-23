@@ -1,3 +1,4 @@
+import {UserError} from "@/lib/reply-stream";
 import {priorReplies} from "./clarification-store";
 import {clarificationContext} from "./clarification";
 import {research,scopeFor} from "./inquiry";
@@ -18,7 +19,7 @@ import {canRead,reference,type Space} from "./space";
 import {OllamaIdleError} from "./reply-stream";
 import {advance,create,latest,reportActivity,clearActivity} from "./coordination-store";
 import {logReply,preserveSuggestion} from "./reply-log";
-import {maxEvidence,requestLabel,isCoordinationCommand,suggestedHost,speaker,isActive,type Coordination,type Seat,type ReadingRecord} from "./coordination";
+import {stages,maxEvidence,requestLabel,isCoordinationCommand,suggestedHost,speaker,isActive,type Coordination,type Seat,type ReadingRecord} from "./coordination";
 import {applyTurn,buildPrompt,FormatError} from "./coordination-logic";
 
 const id=z.string().min(1).max(100);
@@ -31,6 +32,7 @@ export const coordinationSchema=z.object({
   host:z.object({id,source:z.string().min(1).max(160)}).optional(),
   version:z.string().length(64).optional(),meetingId:z.string().uuid().optional(),
   policyRevision:z.number().int().min(0).optional(),
+  wantsTasks:z.boolean().optional(),
   liveSearch:z.boolean().default(false),
   cloudConsent:z.boolean().default(false),
   limit:z.number().int().min(1).max(500).default(20),supplement:z.string().trim().max(2000).optional()
@@ -40,28 +42,28 @@ type DB=Prisma.TransactionClient;
 const globals=globalThis as typeof globalThis & {coordJobs?:Map<string,AbortController>};
 const jobs=globals.coordJobs??=new Map<string,AbortController>();
 const conflict=(error:string)=>Response.json({error},{status:409});
-const reason=(e:unknown)=>e instanceof Error&&/[\u4e00-\u9fff]/.test(e.message)?e.message:"協調中斷，請檢查模型後再繼續。";
+const reason=(e:unknown)=>e instanceof UserError?e.message:"協調中斷，請檢查模型後再繼續。";
 
 async function context(c:Coordination,db:DB){
   const room=await db.chatRoom.findUnique({where:{id:c.roomId}});
-  if(!room||room.name.startsWith(archivePrefix))throw Error("請使用尚未封存的討論串。");
+  if(!room||room.name.startsWith(archivePrefix))throw new UserError("請使用尚未封存的討論串。");
   const meeting=await readMeeting(c.roomId,db);
   const current=activeMeeting(meeting)?meeting:undefined;
   const flow=await db.taskArtifact.findUnique({where:{id:"auto:"+c.roomId}});
   if(current?.phase==="running"||flow&&JSON.parse(flow.content).phase==="running")
-    throw Error("請先暫停正式討論或派工。");
-  if(c.meetingId!==current?.id)throw Error("正式討論已切換，請停止並重新建立協調。");
+    throw new UserError("請先暫停正式討論或派工。");
+  if(c.meetingId!==current?.id)throw new UserError("正式討論已切換，請停止並重新建立協調。");
   const cfg=await info(c.roomId,db);
-  if(cfg.space?.version!==c.version)throw Error("快照已變更，請重新選擇引用資料。");
+  if(cfg.space?.version!==c.version)throw new UserError("快照已變更，請重新選擇引用資料。");
   const sharing=await policy(c.roomId,db);
   if(c.shared){
     if(cfg.restricted||cfg.space?.local||sharing.mode==="local"||sharing.mode==="selected"&&!sharing.rounds)
-      throw Error("雲端協調未授權，請檢查工作區與成員記憶。");
-    if(c.policyRevision!==sharing.revision)throw Error("分享設定已變更。請停止本次協調並重新確認分享範圍。");
+      throw new UserError("雲端協調未授權，請檢查工作區與成員記憶。");
+    if(c.policyRevision!==sharing.revision)throw new UserError("分享設定已變更。請停止本次協調並重新確認分享範圍。");
   }
   for(const p of c.members){
     if(current&&!current.participants.some(a=>a.id===p.id&&a.name===p.name&&a.source===p.source))
-      throw Error(p.name+" 未在目前名單內，請先確認模型交接。");
+      throw new UserError(p.name+" 未在目前名單內，請先確認模型交接。");
   }
   return {sharing,space:cfg.space,meeting:current??null};
 }
@@ -69,8 +71,8 @@ async function references(c:Coordination,db:DB){
   const rows=await db.chatMessage.findMany({where:{roomId:c.roomId,id:{in:c.sourceIds}},orderBy:{id:"asc"},
     select:{id:true,author:true,body:true,agentId:true,source:true}});
   if(rows.length!==c.sourceIds.length||rows.some(r=>!r.agentId&&r.author!=="我"))
-    throw Error("有引用不屬於本串或不是成員發言。");
-  if(rows.reduce((sum,r)=>sum+r.body.length,0)>maxEvidence)throw Error("引用過長，請縮小範圍。");
+    throw new UserError("有引用不屬於本串或不是成員發言。");
+  if(rows.reduce((sum,r)=>sum+r.body.length,0)>maxEvidence)throw new UserError("引用過長，請縮小範圍。");
   const lastReport=[...rows].reverse().find(r=>r.source?.startsWith("協調報告 · "));
   return rows.map(({id,author,body})=>({id,author,body,previousReport:id===lastReport?.id||undefined}));
 }
@@ -102,19 +104,19 @@ async function readingRecord(s:Space,m:Meeting|null,c:Coordination,db:DB):Promis
 
 async function start(data:Input,team:Member[]){
   const {topic,host,roomId,policyRevision}=data;
-  if(!topic||!host||policyRevision===undefined)throw Error("請指定召集人與協調目標。");
+  if(!topic||!host||policyRevision===undefined)throw new UserError("請指定召集人與協調目標。");
   // Older clients could silently classify a normal question as a command.
-  if(data.questionId && data.trigger)throw Error("請使用原提問確認協調。");
-  if(!data.questionId && !data.trigger)throw Error("缺少協調啟動方式，請重新整理網站再送出。");
-  if(data.trigger==="command" && !isCoordinationCommand(topic))throw Error("找不到有效的協調指令。");
+  if(data.questionId && data.trigger)throw new UserError("請使用原提問確認協調。");
+  if(!data.questionId && !data.trigger)throw new UserError("缺少協調啟動方式，請重新整理網站再送出。");
+  if(data.trigger==="command" && !isCoordinationCommand(topic))throw new UserError("找不到有效的協調指令。");
   const health=await checkHealth(team);
   return prisma.$transaction(async tx=>{
     const meeting=await readMeeting(roomId,tx);
     const current=activeMeeting(meeting)?meeting:undefined;
     const cfg=await info(roomId,tx);
     const sharing=await policy(roomId,tx);
-    if(sharing.revision!==policyRevision)throw Error("分享設定已變更，請重新整理。");
-    if(data.liveSearch&&!cfg.space&&!await scopeFor(roomId))throw Error("請先綁定要搜尋的工作區。");
+    if(sharing.revision!==policyRevision)throw new UserError("分享設定已變更，請重新整理。");
+    if(data.liveSearch&&!cfg.space&&!await scopeFor(roomId))throw new UserError("請先綁定要搜尋的工作區。");
     const cloudOK=!data.liveSearch&&!cfg.restricted&&!cfg.space?.local&&(sharing.mode==="full"||sharing.mode==="selected"&&sharing.rounds);
     const omitted:string[]=[];
     const members:Seat[]=[];
@@ -126,7 +128,7 @@ async function start(data:Input,team:Member[]){
       if(why||!a){omitted.push(p.name+"（"+why+"）");continue;}
       members.push({id:a.id,name:a.name,provider:a.provider,source:p.source,roles:a.roles});
     }
-    if(members[0]?.id!==host.id||members[0].source!==host.source)throw Error("指定成員無法主持，請檢查成員、模型及雲端討論權限。");
+    if(members[0]?.id!==host.id||members[0].source!==host.source)throw new UserError("指定成員無法主持，請檢查成員、模型及雲端討論權限。");
     const shared=members.some(m=>m.provider!=="ollama");
     const restricted=shared&&sharing.mode!=="full";
     const question=data.questionId?await tx.chatMessage.findFirst({where:{id:data.questionId,roomId,author:"我",agentId:null}}):null;
@@ -135,9 +137,9 @@ async function start(data:Input,team:Member[]){
       if(!target||question.body!==topic||target.id!==host.id||target.source!==host.source||
         target.meetingId!==data.meetingId||target.version!==data.version||target.sharingRevision!==policyRevision||
         await tx.chatMessage.count({where:{replyTo:data.questionId}}))
-        throw Error("原提問已處理或授權、成員、工作區已變更，請重新確認。");
+        throw new UserError("原提問已處理或授權、成員、工作區已變更，請重新確認。");
     }
-    const recent=await tx.chatMessage.findMany({where:{roomId,id:data.questionId?{lt:data.questionId}:undefined,OR:[{agentId:{not:null}},{author:"我"}]},
+    const recent=await tx.chatMessage.findMany({where:{roomId,AND:[{OR:[{source:null},{source:{not:"已取代"}}]}],id:data.questionId?{lt:data.questionId}:undefined,OR:[{agentId:{not:null}},{author:"我"}]},
       orderBy:{id:"desc"},take:60,select:{id:true,author:true,agentId:true,body:true,targets:true,replyTo:true,source:true}});
     // Only public meeting statements may cross into a restricted cloud round.
     // In particular never include private questions, prior summaries or file attachments.
@@ -156,6 +158,7 @@ async function start(data:Input,team:Member[]){
       candidates.push(m.id);remaining-=m.body.length;
     }
     const c:Coordination={roomId,id:crypto.randomUUID(),anchor:0,revision:0,updated:Date.now(),topic,
+      wantsTasks:data.wantsTasks??/派工草案|任務清單|分工清單|工作清單|逐項核准/.test(topic),
       liveSearch:data.liveSearch,groupIds:thread.map(m=>m.id).filter(id=>candidates.includes(id)),
       sourceIds:candidates,candidates,restricted,omitted,members,shared,version:data.version,meetingId:data.meetingId,policyRevision,
       phase:"running",stage:"select",round:1,queue:[],checks:[],draft:"",note:"",notes:[],turns:[],local:0,cloud:0,limit:data.limit};
@@ -166,7 +169,7 @@ async function start(data:Input,team:Member[]){
     if(question){
       const updated=await tx.chatMessage.updateMany({where:{roomId,id:question.id,targets:question.targets},
         data:{source:requestLabel,targets:"[]"}});
-      if(!updated.count)throw Error("原提問已處理。");
+      if(!updated.count)throw new UserError("原提問已處理。");
       c.anchor=question.id;
       await preserveSuggestion(tx,roomId,c.anchor,suggestedHost(question.targets)?.suggestion);
       await logReply(tx,roomId,c.anchor,{label:"你已確認協調"});
@@ -195,7 +198,7 @@ async function step(c:Coordination,signal:AbortSignal){
   if(!a||!matches(a,p,c))return pause(c,p.name+" 的模型、角色或權限已變更，請還原或重新發起協調。");
   const {sharing,space,meeting}=await context(c,prisma);
   if(c.investigation&&!c.investigation.result){
-    if(speaker(c)!==c.investigation.target)throw Error("檢索成員或範圍已變更。");
+    if(speaker(c)!==c.investigation.target)throw new UserError("檢索成員或範圍已變更。");
     const result=await investigate(c,space??undefined,signal,a);
     signal.throwIfAborted();
     await context(c,prisma);
@@ -235,13 +238,13 @@ async function step(c:Coordination,signal:AbortSignal){
   }catch(e){
     if(signal.aborted)return null;
     if(local && e instanceof OllamaIdleError){
-      const message=p.name+" · "+p.source+"，"+e.message;
+      const message=stages[c.stage]+" · "+e.message;
       if(!claimed.note)return advance(claimed,{...claimed,note:"逾時後自動重試一次。"+message});
       return pause(claimed,message+"已重試一次，請檢查主機或更換模型後繼續。");
     }
     if(e instanceof FormatError&&!claimed.note)
       return advance(claimed,{...claimed,note:"自動重試一次。"+e.message});
-    return pause(claimed,reason(e));
+    return pause(claimed,stages[c.stage]+" · "+reason(e));
   }finally{
     clearActivity(claimed);
   }

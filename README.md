@@ -38,7 +38,7 @@ The app is the source of truth for task state, owner, context, leases, heartbeat
 ```powershell
 npm.cmd ci
 npm.cmd run prisma:generate
-.\node_modules\.bin\prisma.cmd migrate deploy
+npm.cmd run db:deploy
 npm.cmd run chat:init
 npm.cmd run build
 .\Start-Board.cmd
@@ -69,7 +69,7 @@ npm.cmd run build
 - 在輸入框打 `@` 後可用方向鍵及 Enter 或 Tab 補齊姓名。輸入 `@Kai @Alex 請討論架構`，兩人會依點名順序各回覆一次，後發言者能看到前面的回覆。重複點名會合併，`@all` 會加入當前可用的所有成員。每則訊息重新判斷，沒點名時由第一位可用的 PM 回覆。送出前可從下方文字確認回覆順序與雲端來源。此流程由瀏覽器發起，關閉頁面後可重試未回覆的成員。
 - 紙夾會將文字檔放入草稿。按下傳送後，選定的服務會收到當前訊息、近期同串內容、成員角色和任務摘要。曾經使用地端模型的對話若切換到雲端，也可能成為雲端請求的上下文。機密資料請使用獨立討論串並持續選擇地端模型。
 - 點「轉為任務」即可編輯目標、驗收條件、負責成員與角色。一般聊天提供程式碼與測試建議，不會直接修改專案、執行測試或啟動 Worker。執行端測試及 API 文件收在「進階工具」。
-- 本機採單人信任模式，資料以明文存於 PostgreSQL。請勿對外公開或反向代理此服務。LAN 腳本停用聊天室 API，既有看板與管理功能仍需限制存取。
+- 本機採單人信任模式，資料以明文存於 PostgreSQL。請勿對外公開或反向代理此服務。管理端只綁定本機。遠端 Worker 請使用獨立入口及受保護的通道，詳見區網文件。
 
 ### 點名協調
 
@@ -147,40 +147,25 @@ Node 22.18+ 可執行 `node --test scripts/test-mentions.mjs` 驗證點名規則
 
 參考 [Codex 非互動模式](https://learn.chatgpt.com/docs/non-interactive-mode)、[Claude Code 登入](https://code.claude.com/docs/en/authentication) 和 [Claude Code 使用規範](https://code.claude.com/docs/en/legal-and-compliance)。
 
-## LAN Development
+## 本機管理與外部 Worker
 
-Run the app on all interfaces:
+日常使用直接開啟 http://127.0.0.1:3000。管理功能不需使用者帳密，請勿將本機網站公開。連到其他電腦的 Ollama 不需要啟動 LAN 模式。地端包含本機與信任區網，HTTP 傳輸未加密。
 
-```powershell
-npm.cmd run dev:clean:lan
-```
+外部執行端需使用啟用成員的 Bearer 權杖。詳見 [區網部署](docs/lan-deployment.md) 和 [執行端授權](docs/agent-api-auth.md)。角色與成員識別碼無法取代權杖。聊天室派工由原討論串管理，看板只供檢視。
 
-Open from another LAN machine:
+## 驗證
 
-```text
-http://<board-lan-ip>:3000
-```
+先設定獨立的 BOARD_TEST_DATABASE_URL，測試資料庫名稱須以 _trial 結尾。整合測試使用暫時 schema、模擬模型和獨立的建置目錄。測試預設不使用真實訂閱。
 
-## Worker Mock
-
-Local fallback:
-
-```powershell
-npm.cmd run worker:mock -- --agent agent-engineer-01
-```
-
-Bearer token:
-
-```powershell
-npm.cmd run worker:mock -- --token aab_xxx --base-url http://<board-lan-ip>:3000
-```
-
-## Validation
-
-```powershell
+~~~powershell
+npm.cmd run lint
 npm.cmd run typecheck
+npm.cmd test
 npm.cmd run build
-```
+npm.cmd run test:integration
+~~~
+
+執行 lint 會檢查管理操作入口及資料庫部署規則。只驗證看板、權限和並行派工可執行 npm.cmd run test:integration -- --board-only。CI 另會比較 schema 與 migration。
 
 ### Ollama 單次提問
 

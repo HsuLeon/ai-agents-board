@@ -59,7 +59,7 @@ export const openApiSpec = {
     title: "AI Agents Board Agent API",
     version: "0.1.0",
     description:
-      "Swagger/OpenAPI contract for Codex, Claude, OpenClaw, QA, PM, and other worker adapters integrating with AI Agents Board."
+      "Management is loopback only. Writes require same-origin Origin. Workers need a Bearer token and a matching project, role and active lease for work updates. Claim before acknowledgement. Chat dispatch is read-only on the board."
   },
   servers: [
     {
@@ -189,8 +189,8 @@ export const openApiSpec = {
       get: {
         tags: ["Agent Identity"],
         summary: "Get authenticated agent",
-        description: "Returns the agent matched by bearer token or local X-Agent-Id fallback.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        description: "Returns the agent matched by bearer token.",
+        security: [{ bearerAuth: [] }],
         responses: {
           "200": {
             description: "Authenticated agent.",
@@ -219,7 +219,7 @@ export const openApiSpec = {
         tags: ["Agent Events"],
         summary: "List events visible to authenticated agent",
         description: "Returns events targeted to the authenticated agent id or one of its roles.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         responses: {
           "200": {
             description: "Visible agent events.",
@@ -234,7 +234,7 @@ export const openApiSpec = {
         tags: ["Agent Events"],
         summary: "Acknowledge visible agent event",
         description: "Marks a wake event as acknowledged after the adapter has inspected the board API.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [eventIdParam],
         responses: {
           "200": { description: "Acknowledged event.", ...json({ type: "object", properties: { event: ref("AgentEvent") } }) },
@@ -248,7 +248,7 @@ export const openApiSpec = {
         tags: ["Agent Identity"],
         summary: "List resumable current tasks",
         description: "Returns non-done tasks currently owned by this agent with an active lease/status.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "Current tasks.", ...json(ref("TaskListResponse"), { tasks: [ref("TaskExample")] }) },
           "401": errorResponse
@@ -261,7 +261,7 @@ export const openApiSpec = {
         summary: "Get unified agent inbox",
         description:
           "Returns current tasks, available tasks, targeted questions, queued/waiting tasks, capacity, and a recommended next action. This is the preferred first call for worker adapters and the endpoint used by the Agent edit page connection test.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         responses: {
           "200": {
             description: "Unified agent inbox.",
@@ -289,7 +289,7 @@ export const openApiSpec = {
         tags: ["Agent Identity"],
         summary: "List tasks available to this agent",
         description: "Returns tasks whose current owner or owner role matches the authenticated agent.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         responses: {
           "200": { description: "Available tasks.", ...json(ref("TaskListResponse"), { tasks: [ref("TaskExample")] }) },
           "401": errorResponse
@@ -301,7 +301,7 @@ export const openApiSpec = {
         tags: ["Questions"],
         summary: "List open questions targeted to this agent",
         description: "Returns open questions addressed to the authenticated agent id or one of its roles.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         responses: {
           "200": {
             description: "Targeted questions.",
@@ -370,7 +370,7 @@ export const openApiSpec = {
       post: {
         tags: ["Worker Loop"],
         summary: "Acknowledge task understanding",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("AcknowledgeRequest"), { understanding: "I read the task goal and constraints.", plan: ["Inspect context", "Implement smallest verifiable step"], confidence: 0.82, blockers: [] }),
         responses: {
@@ -385,7 +385,7 @@ export const openApiSpec = {
         tags: ["Worker Loop"],
         summary: "Claim task lease",
         description: "Claims the task if the agent has capacity. Otherwise creates a queued lease.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         responses: {
           "200": { description: "Claim or queued result.", ...json(ref("ClaimResponse"), { lease: { id: "lease-001", agentId: "agent-engineer-01", status: "claimed", attempt: 1 }, queued: false }) },
@@ -398,7 +398,7 @@ export const openApiSpec = {
       post: {
         tags: ["Worker Loop"],
         summary: "Extend active lease",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("HeartbeatRequest"), { note: "Still working. Please extend the lease." }),
         responses: {
@@ -413,7 +413,7 @@ export const openApiSpec = {
         tags: ["Worker Loop"],
         summary: "Write progress checkpoint",
         description: "Workers should write progress at every meaningful checkpoint. Use needsResponse=false for ordinary Codex-style pauses.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("ProgressRequest"), { workerStatus: "progress_reported", summary: "Checkpoint finished; PM response is not required.", nextAction: "Continue the next implementation step.", needsResponse: false, handoffReady: true, continuationPrompt: "Read latest context and progress report, then continue." }),
         responses: {
@@ -427,7 +427,7 @@ export const openApiSpec = {
       post: {
         tags: ["Worker Loop"],
         summary: "Release task",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("ReleaseRequest"), { reason: "Worker is yielding this task for another agent." }),
         responses: {
@@ -442,7 +442,7 @@ export const openApiSpec = {
         tags: ["Questions"],
         summary: "Ask a role-directed question",
         description: "QA can ask engineer without returning the task to development. Engineer can ask PM for product decisions.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("AskQuestionRequest"), { question: "Can QA verify this behavior through the public API only?", targetRole: "engineer" }),
         responses: {
@@ -456,7 +456,7 @@ export const openApiSpec = {
       patch: {
         tags: ["Questions"],
         summary: "Answer or resolve question",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam, questionIdParam],
         requestBody: json(ref("AnswerQuestionRequest"), { answer: "Yes. Use the task detail API and QA report endpoint.", resolved: true, createDecision: true }),
         responses: {
@@ -470,7 +470,7 @@ export const openApiSpec = {
       post: {
         tags: ["Questions"],
         summary: "Record stable decision",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("DecisionRequest"), { decision: "Disabled agents cannot use bearer token auth.", source: "question:q-001" }),
         responses: {
@@ -484,10 +484,11 @@ export const openApiSpec = {
       post: {
         tags: ["Tasks"],
         summary: "Move task workflow stage",
-        description: "Manual/system endpoint that applies workflow transition guards.",
+        description: "Local operator only. Send the revision from the task. Stale and chat-managed changes return 409.",
         parameters: [taskIdParam],
-        requestBody: json(ref("TransitionRequest"), { toStatus: "qa", reason: "Implementation is ready for QA.", actorType: "agent", actorAgentId: "agent-engineer-01" }),
+        requestBody: json(ref("TransitionRequest"), { toStatus: "qa", reason: "Implementation is ready for QA.", revision: 0 }),
         responses: {
+          "409": errorResponse,
           "200": { description: "Task transitioned.", ...json({ type: "object", properties: { task: ref("Task") } }) },
           "400": errorResponse
         }
@@ -498,7 +499,7 @@ export const openApiSpec = {
         tags: ["Reports"],
         summary: "Submit QA report",
         description: "When task status is qa, pass moves to acceptance and fail moves back to development.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("QaReportRequest"), { summary: "QA passed the task.", checkedItems: ["Acceptance criteria reviewed"], commandsRun: ["npm test"], issuesFound: [], recommendation: "pass" }),
         responses: {
@@ -513,7 +514,7 @@ export const openApiSpec = {
         tags: ["Reports"],
         summary: "Submit PM acceptance report",
         description: "When task status is acceptance, accepted moves to done; rejected or needs_more_qa moves back to qa.",
-        security: [{ bearerAuth: [] }, { agentIdHeader: [] }],
+        security: [{ bearerAuth: [] }],
         parameters: [taskIdParam],
         requestBody: json(ref("AcceptanceReportRequest"), { summary: "Accepted for MVP.", decision: "accepted" }),
         responses: {
@@ -552,12 +553,6 @@ export const openApiSpec = {
         type: "http",
         scheme: "bearer",
         description: "Preferred worker authentication. Use an agent token generated on the Agent edit page."
-      },
-      agentIdHeader: {
-        type: "apiKey",
-        in: "header",
-        name: "X-Agent-Id",
-        description: "Local MVP fallback for Worker Console and test scripts."
       }
     },
     schemas: {
@@ -672,6 +667,7 @@ export const openApiSpec = {
       Task: {
         type: "object",
         properties: {
+          revision: {type:"integer",minimum:0},
           id: { type: "string", example: "task-002" },
           title: { type: "string" },
           status: ref("TaskStatus"),
@@ -758,7 +754,7 @@ export const openApiSpec = {
       AskQuestionRequest: { type: "object", required: ["question"], properties: { question: { type: "string" }, askedByAgentId: { type: "string" }, targetRole: ref("AgentRole"), targetAgentId: { type: "string" } } },
       AnswerQuestionRequest: { type: "object", properties: { answer: { type: "string" }, resolved: { type: "boolean" }, createDecision: { type: "boolean", default: false }, decidedBy: { type: "string" }, source: { type: "string" } } },
       DecisionRequest: { type: "object", required: ["decision"], properties: { decision: { type: "string" }, decidedBy: { type: "string" }, source: { type: "string" } } },
-      TransitionRequest: { type: "object", required: ["toStatus"], properties: { toStatus: ref("TaskStatus"), reason: { type: "string" }, requestedChanges: { type: "array", items: { type: "string" } }, actorType: { type: "string", enum: ["human", "agent", "system"] }, actorAgentId: { type: "string" } } },
+      TransitionRequest: { type: "object", required: ["toStatus","revision"], properties: { revision: {type:"integer",minimum:0}, toStatus: ref("TaskStatus"), reason: { type: "string" }, requestedChanges: { type: "array", items: { type: "string" } } } },
       QaReportRequest: { type: "object", required: ["summary", "recommendation"], properties: { summary: { type: "string" }, checkedItems: { type: "array", items: { type: "string" } }, commandsRun: { type: "array", items: { type: "string" } }, issuesFound: { type: "array", items: { type: "string" } }, recommendation: { type: "string", enum: ["pass", "fail", "needs_human_review"] } } },
       AcceptanceReportRequest: { type: "object", required: ["summary", "decision"], properties: { summary: { type: "string" }, decision: { type: "string", enum: ["accepted", "rejected", "needs_more_qa"] }, reason: { type: "string" } } },
       DispatchResponse: { type: "object", properties: { dispatchedAt: { type: "string", format: "date-time" }, results: { type: "array", items: { type: "object" } } } },

@@ -378,11 +378,7 @@ POST /api/tasks/:id/reports/qa
 POST /api/tasks/:id/reports/acceptance
 ```
 
-MVP 可先用簡單 agent token 或 local-only header 模擬 Agent 身分，例如：
-
-```http
-X-Agent-Id: agent-codex-engineer-01
-```
+執行端須提供啟用成員的 Bearer 權杖。詳見 [授權規則](agent-api-auth.md)。
 
 ## 11. 前端頁面
 

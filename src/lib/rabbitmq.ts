@@ -49,7 +49,7 @@ async function rabbitMqRequest(path: string, init: RequestInit) {
   }
 
   const response = await fetch(`${config.baseUrl}${path}`, {
-    ...init,
+    ...init, signal: AbortSignal.timeout(4000), redirect:"error",
     headers: {
       Authorization: config.authorization,
       "Content-Type": "application/json",
@@ -58,9 +58,9 @@ async function rabbitMqRequest(path: string, init: RequestInit) {
   });
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw new Error(`RabbitMQ request failed (${response.status}): ${body || response.statusText}`);
+    throw new Error("RabbitMQ HTTP "+response.status);
   }
+  return response;
 }
 
 function skippedResult(agent: Agent, action: "provision" | "deprovision"): RabbitMqResult {
@@ -147,7 +147,7 @@ export async function publishRabbitMqWakeSignal(params: {
     };
   }
 
-  await rabbitMqRequest(`/api/exchanges/${encodedVhost()}/${encodeURIComponent(exchangeName)}/publish`, {
+  const response = await rabbitMqRequest(`/api/exchanges/${encodedVhost()}/${encodeURIComponent(exchangeName)}/publish`, {
     method: "POST",
     body: JSON.stringify({
       properties: {
@@ -160,6 +160,7 @@ export async function publishRabbitMqWakeSignal(params: {
     })
   });
 
+  if (!(await response.json()).routed) throw Error("Unrouted notification");
   return {
     status: "published",
     exchangeName,

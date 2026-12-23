@@ -1,3 +1,4 @@
+import { requireOperator } from "@/lib/operator";
 import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import { revalidatePath } from "next/cache";
@@ -9,6 +10,7 @@ export const dynamic = "force-dynamic";
 
 async function dispatchAction(projectId:string) {
   "use server";
+  await requireOperator();
 
   await dispatchTasks(projectId);
   revalidatePath("/orchestrator");

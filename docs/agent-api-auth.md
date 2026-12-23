@@ -1,58 +1,11 @@
-# Agent API Auth
+# 執行端身分驗證
 
-Worker APIs now support two authentication modes.
+管理頁面採單一使用者、本機同源模式。瀏覽器寫入請求必須附正確的 Origin。管理 API 的 JSON 本文需要 application/json。表單仍由 Server Actions 驗證。請勿公開管理站。
 
-## Preferred Mode
+外部 Worker 和本機執行端主控台只接受 Authorization 的 Bearer 權杖。成員 ID 僅用來比對對象。從「成員管理 → 編輯 → 重設 API 權杖」取得一次性顯示的權杖。重設會讓舊權杖失效。保存在執行端的密鑰管理工具或私人環境變數 AAB_AGENT_TOKEN，避免寫進網址、Git、紀錄或訊息。
 
-Real Codex, Claude, OpenClaw, or other worker runtimes should use:
-
-```http
-Authorization: Bearer <agent-token>
-```
-
-Agent tokens are generated from the Agent edit screen. The plaintext token is shown once after reset. The database stores only:
-
-- `apiTokenHash`
-- `tokenLastUsedAt`
-
-## Local MVP Fallback
-
-The local Worker Console and quick development scripts can still use:
-
-```http
-X-Agent-Id: <agent-id>
-```
-
-This keeps the MVP convenient while still giving real workers a safer integration path.
-
-## Current Protected Endpoints
-
-- `GET /api/agents/me`
-- `GET /api/agents/me/inbox`
-- `GET /api/agents/me/tasks/available`
-- `GET /api/agents/me/tasks/current`
-- `GET /api/agents/me/questions`
-- `POST /api/tasks/:id/acknowledge`
-- `POST /api/tasks/:id/claim`
-- `POST /api/tasks/:id/heartbeat`
-- `POST /api/tasks/:id/progress`
-- `POST /api/tasks/:id/release`
-- `POST /api/tasks/:id/questions`
-- `PATCH /api/tasks/:id/questions/:questionId`
-- `POST /api/tasks/:id/decisions`
-- `POST /api/tasks/:id/reports/qa`
-- `POST /api/tasks/:id/reports/acceptance`
-
-## Worker Console
-
-The `/worker` page can test either mode:
-
-- Leave the token field empty to use `X-Agent-Id`.
-- Paste a generated token to use `Authorization: Bearer`.
-
-The CLI mock worker can also test either mode:
-
-```powershell
-npm.cmd run worker:mock -- --agent agent-engineer-01
-npm.cmd run worker:mock -- --token aab_xxx
-```
+- 已停用成員及封存專案不能執行工作。新任務必須符合專案、角色與指派對象。聊天室派工和歷史派工不開放外部領取。
+- 先 claim。queued 表示容量已滿，不能執行或提交進度。取得租約後才可 acknowledge、heartbeat 或 progress。更新租約的期限為 30 分鐘，過期須重新領取。
+- QA 報告限驗測角色與驗測階段，驗收報告限專案經理與驗收階段，任務驗收不代表正式發布。問題限指定成員或指定角色回答。使用者在管理介面保留人工操作權。
+- 管理 API 改變任務階段須附目前的 revision。409 表示任務狀態或來源衝突，先重新讀取，勿自動反覆提交。401 請檢查權杖，403 請檢查身分、授權及租約。
+- 任務和通知事件一同提交，RabbitMQ 僅提供喚醒信號。通知保留事件 ID，消費者應依事件 ID 去重並重讀工作收件匣。失敗或中斷後，在後續看板命令觸發且間隔至少 60 秒時重送，總計最多三次。未設定 RabbitMQ 時仍可操作看板。

@@ -103,7 +103,7 @@ export function AgentConnectionTest({ agentId, initialToken = "" }: AgentConnect
       <label className="field" htmlFor="connection-test-token">
         <span>成員權杖</span>
         <input
-          id="connection-test-token"
+          type="password" autoComplete="off" id="connection-test-token"
           value={token}
           onChange={(event) => setToken(event.target.value)}
           placeholder="請貼上重設後顯示的權杖"

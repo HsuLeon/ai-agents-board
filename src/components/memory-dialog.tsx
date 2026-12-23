@@ -56,9 +56,11 @@ export function MemoryDialog({close,sync}:{close:()=>void;sync:(id:string)=>void
   }}>
     <div className="space-body memory-panel">
       <small>本串的記憶依成員分開保存在本機。更換模型不會清空筆記。儲存設定不會呼叫模型，已送出的資料無法撤回。</small>
+      <small>本機與信任區網的 Ollama 使用未加密 HTTP。啟用中的成員與模型來源如下。</small>
+      <small>{members.filter(a=>a.status==="active").map(a=>a.name+" · "+sourceLabel(a)).join("、")}</small>
       <label>本討論串的雲端權限
         <select disabled={locked||saving} value={profile.mode} onChange={e=>set({...profile,mode:e.target.value as Policy["mode"]})}>
-          <option value="local">禁止雲端 · 僅限 Ollama</option>
+          <option value="local">禁止雲端 · 本機與信任區網 Ollama</option>
           <option value="selected">只分享核准文字</option>
           <option value="full">完整分享 · 含工作區原文與派工</option>
         </select>

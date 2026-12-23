@@ -80,12 +80,11 @@ function printHelp() {
 Mock Worker Runner
 
 Usage:
-  npm run worker:mock -- --agent agent-engineer-01
   npm run worker:mock -- --token aab_xxx
 
 Options:
   --base-url <url>    API base URL. Defaults to AAB_BASE_URL or http://localhost:3000.
-  --agent <id>        Local fallback agent id. Also supports AAB_AGENT_ID.
+  --agent <id>        Expected agent id. Also supports AAB_AGENT_ID.
   --token <token>     Preferred bearer token. Also supports AAB_AGENT_TOKEN.
   --task <id>         Force a specific task id.
   --mode <mode>       checkpoint, question, waiting_pm, complete, fail, qa-pass, qa-fail, accept, or reject.
@@ -103,10 +102,8 @@ function buildHeaders(args) {
 
   if (args.token) {
     headers.Authorization = `Bearer ${args.token}`;
-  } else if (args.agentId) {
-    headers["X-Agent-Id"] = args.agentId;
   } else {
-    throw new Error("Provide --token, --agent, AAB_AGENT_TOKEN, or AAB_AGENT_ID.");
+    throw new Error("Provide --token or AAB_AGENT_TOKEN.");
   }
 
   return headers;
@@ -311,6 +308,7 @@ async function run() {
   }
 
   const agent = await request(args, "/api/agents/me");
+  if(args.agentId && agent.agent.id!==args.agentId)throw Error("Token belongs to a different agent");
   if (args.releaseCurrent) {
     await releaseCurrentCapacityTask(args);
   }
@@ -323,6 +321,15 @@ async function run() {
   }
 
   console.log(`Worker ${agent.agent.name} picked ${task.id} from ${source}: ${task.title}`);
+
+  const claim = await request(args, `/api/tasks/${task.id}/claim`, {
+    method: "POST"
+  });
+
+  if (claim.queued) {
+    console.log(`Task ${task.id} queued because the agent is at concurrency limit.`);
+    return;
+  }
 
   if (args.mode === "qa-pass" || args.mode === "qa-fail") {
     const recommendation = args.mode === "qa-pass" ? "pass" : "fail";
@@ -353,15 +360,6 @@ async function run() {
       blockers: []
     })
   });
-
-  const claim = await request(args, `/api/tasks/${task.id}/claim`, {
-    method: "POST"
-  });
-
-  if (claim.queued) {
-    console.log(`Task ${task.id} queued because the agent is at concurrency limit.`);
-    return;
-  }
 
   if (args.heartbeat) {
     await request(args, `/api/tasks/${task.id}/heartbeat`, {

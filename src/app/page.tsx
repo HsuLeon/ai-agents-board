@@ -59,7 +59,9 @@ function ReplyHistory({message}:{message:Message}) {
   </details>;
 }
 
-function MessageRow({message: m, members, task, retry, pending}: {
+function MessageRow({message: m, members, task, retry, pending, edit,hasItems}: {
+  hasItems:boolean;
+  edit?:()=>void;
   message: Message; members: Member[]; task?: () => void; retry: (a: Member, single?:boolean) => void; pending: Member[];
 }) {
   const [copied, setCopied] = useState(false);
@@ -76,12 +78,15 @@ function MessageRow({message: m, members, task, retry, pending}: {
         <time>{new Date(m.createdAt).toLocaleTimeString("zh-TW", {hour:"2-digit", minute:"2-digit", hour12:false})}</time>
       </div>
       {!!targets.length && <div className="targets">{targets.map(t => <span key={t.id}>@{members.find(a => a.id === t.id)?.name ?? t.source} </span>)}</div>}
-      {m.role && m.replyTo && !m.source?.startsWith("協調報告") && <small className="chat-capability">{m.source?.startsWith("會中回答")?"單次回答 · 未變更討論進度":"一般對話 · 單輪回覆，未觸發派工或工具"}</small>}
-      {m.role ? <RichText text={m.body}/> : <div className="human-text">{m.body}</div>}
+      {m.role && m.replyTo && !m.source?.startsWith("協調報告") && <small className="chat-capability">{m.source?.startsWith("唯讀調查")?"單人唯讀調查 · 詳見調查紀錄":m.source?.startsWith("會中回答")?"單次回答 · 未變更討論進度":"一般對話 · 單輪回覆，未觸發派工或工具"}</small>}
+      {m.role ? <RichText text={hasItems?m.body.replace(/### 待核准的派工草案[\s\S]*?\n\n(?=\*\*理由\*\*)/,""):m.body}/> : <div className="human-text">{m.body}</div>}
+      {mine&&targets[0]?.replaces&&<small>更正第 {targets[0].replaces} 則</small>}
       {mine&&<ReplyHistory message={m}/>}
       <div className="message-tools">
         <button onClick={async () => {await navigator.clipboard.writeText(m.body); setCopied(true); setTimeout(() => setCopied(false),1600);}}>
           {copied ? <Check size={14}/> : <Copy size={14}/>}{copied ? "已複製" : "複製"}</button>
+        {mine&&edit&&pending.length===targets.length&&pending.length>0&&!choice&&
+          <button onClick={edit}><Pencil size={14}/>修改並重送</button>}
         {task && <button onClick={task}><ClipboardList size={14}/>轉為任務</button>}
         {pending.map(a => <button key={a.id} title={choice?"重新開啟選項，不會再次呼叫模型":"重試將此訊息和近期對話傳送至 "+sourceLabel(a)} onClick={() => retry(a)}>
           <RotateCw size={14}/>{choice?"選擇回覆方式":"重試"} {a.name} · {sourceLabel(a)}
@@ -138,17 +143,21 @@ export default function Studio() {
     p.id===a.id&&p.name===a.name&&p.source===sourceLabel(a)&&a.roles.includes(p.role))):ready;
   const {recipients, issue} = routeDraft(draft, members, questionMembers,meeting?.participants[0].id);
   const [searchScope,setSearchScope]=useState("");
+  const [editing,setEditing]=useState<number>();
+  const [taskChoice,setTaskChoice]=useState<boolean>();
+  const taskDraft=taskChoice??/派工草案|任務清單|分工清單|工作清單|逐項核准/.test(draft);
+  useEffect(()=>{setEditing(undefined);setTaskChoice(undefined);},[roomId]);
   const modeKey="board.replyMode."+roomId;
   const [selection,setSelection]=useState({key:"",value:"auto"});
   const replyMode=selection.key===modeKey ? selection.value : "auto";
   useEffect(()=>{
     if(!roomId)return;
     const saved=localStorage.getItem(modeKey);
-    setSelection({key:modeKey,value:saved==="single"||saved==="coordinate"?saved:"auto"});
+    setSelection({key:modeKey,value:saved==="single"?"single":"auto"});
   },[modeKey,roomId]);
   function setReplyMode(value:string){
     setSelection({key:modeKey,value});
-    localStorage.setItem(modeKey,value);
+    localStorage.setItem(modeKey,value==="single"?"single":"auto");
   }
   const [choiceId,chooseReply]=useState<number>();
   const [inspect,setInspect]=useState(false);
@@ -166,7 +175,10 @@ export default function Studio() {
   const canCoordinate=!!(meeting||mode==="chat")&&!!coordHost&&!/^\s*@all\b/i.test(draft)&&
     (recipients.length===1||draft.trimStart().toLowerCase().startsWith("@"+coordHost.name.toLowerCase()));
   const command=isCoordinationCommand(draft);
-  const wantsCoord=canCoordinate&&(replyMode==="coordinate"||replyMode==="auto"&&command);
+  const investigate=replyMode==="investigate";
+  const canInvestigate=recipients.length===1&&coordHost.provider==="ollama"&&canRead(coordHost)&&
+    !!(autonomous||space)&&!activeCoord&&!meeting?.participants.some(p=>!p.source.startsWith("Ollama"));
+  const wantsCoord=!editing&&canCoordinate&&(replyMode==="coordinate"||replyMode==="auto"&&command);
   const automatic=canCoordinate&&!wantsCoord&&replyMode==="auto"&&recipients.length===1;
   const scopeKey=(autonomous||space)&&wantsCoord&&coordHost.provider==="ollama"?roomId+":"+space?.version+":"+coordHost.id:"";
   const liveSearch=!!scopeKey&&searchScope===scopeKey;
@@ -177,12 +189,12 @@ export default function Studio() {
     draft.trim().length>4000?"協調目標限 4,000 字。":"";
   const coordHint=coordIssue||coordHost?.name+" 會依前文選人、裁決技術分歧並回報建議 · "+
     (cloudAllowed&&questionMembers.some(m=>m.provider!=="ollama")?
-      selectedOnly?"可能分享本次目標、核准文字與討論發言給雲端":"可能分享本次目標、近期對話與記憶給雲端":"僅使用地端模型");
+      selectedOnly?"可能分享本次目標、核准文字與討論發言給雲端":"可能分享本次目標、近期對話與記憶給雲端":"僅使用本機與信任區網模型");
   const runs=[...(board.coordinationHistory??[]),...(coord?[coord]:[])];
   const cloud = [...new Set(recipients.filter(a => a.provider !== "ollama").map(sourceLabel))];
   const hint = checking || loading ? "正在檢查模型連線…" : issue ||
     (recipients.map(a => a.name).join(" → ")+" 回覆 · "+
-      (cloud.length ? cloudNotice+cloud.join("、") : "僅使用地端模型"));
+      (cloud.length ? cloudNotice+cloud.join("、") : "僅使用本機與信任區網模型"));
   const questionHint=issue||("只問 "+recipients.map(a=>a.name).join("、")+" · 每人回答一次，不重讀、不改提案或投票"+
     (cloud.length?" · "+cloudNotice+cloud.join("、"):""));
   const archivedRoom = board.archives.find(r=>r.id===roomId);
@@ -306,16 +318,38 @@ export default function Studio() {
     }catch(e){setError((e as Error).message);chooseReply(undefined);await load(roomId);}
     finally{waitForMeeting(false);}
   }
+  function editQuestion(m:Message){
+    if(draft.trim())return setError("請先處理輸入框中的草稿。");
+    const [target]=JSON.parse(m.targets) as QuestionTarget[];
+    setError("");
+    setEditing(m.id);
+    selectMode("chat");
+    setSelection({key:modeKey,value:target.investigationScope?"investigate":target.auto?"auto":"single"});
+    setDraft(m.body);
+    input.current?.focus();
+  }
+  async function reviewItem(index:number,approve:boolean){
+    if(!coord||pending)return;
+    waitForMeeting(true);
+    setError("");
+    try{
+      await api("reviewDraft",{roomId,id:coord.id,revision:coord.revision,index,approve});
+      await load(roomId);
+    }catch(e){setError((e as Error).message);}
+    finally{waitForMeeting(false);}
+  }
   async function send(retry?: {message: Message; agent: Member;single?:boolean}) {
     if (archived || running || request.current || checking || loading || pending || !roomId || (!retry && !draft.trim())) return;
+    if(!retry&&replyMode==="coordinate"&&!canCoordinate)return setError("請指定一位主持人或改用其他回覆方式。");
+    if(!retry&&investigate&&!canInvestigate)return setError("請點名一位有讀取權限的地端成員，並確認調查範圍與討論狀態。");
     if(!retry&&wantsCoord){
       if(coordIssue)return setError(coordIssue);
       waitForMeeting(true);setError("");
       try{
-        await api("coordinate",{command:"start",roomId,topic:draft,
+        await api("coordinate",{command:"start",roomId,topic:draft,wantsTasks:taskDraft,
           trigger:replyMode==="coordinate"?"manual":"command",host:{id:coordHost.id,source:sourceLabel(coordHost)},
           liveSearch,version:space?.version,meetingId:meeting?.id,policyRevision:board.sharing?.revision});
-        setDraft("");setSearchScope("");
+        setDraft("");setSearchScope("");setTaskChoice(undefined);setReplyMode("auto");
         await load(roomId);
       }catch(e){setError((e as Error).message);}
       finally{waitForMeeting(false);}
@@ -337,10 +371,11 @@ export default function Studio() {
     setBusy("傳送中"); setError("");
     const failures: string[] = [];
     try {
-      const message = retry?.message ?? await api<Message>("send", {roomId,auto:automatic, meetingId:meeting?.id,body:draft,version:space?.version,
+      const message = retry?.message ?? await api<Message>("send", {roomId,auto:automatic,investigate,replaces:editing, meetingId:meeting?.id,body:draft,version:space?.version,
         targets:recipients.map(a => ({id:a.id, source:sourceLabel(a)}))}, ctrl.signal);
       if (!retry) {
-        setDraft("");
+        setDraft("");setEditing(undefined);setTaskChoice(undefined);
+        if(investigate||replyMode==="coordinate")setReplyMode("auto");
         setBoard(b => b.messages.some(row=>row.id===message.id)?b:({...b, messages:[...b.messages,message]}));
       }
       for (const agent of retry ? [retry.agent] : recipients) {
@@ -392,7 +427,7 @@ export default function Studio() {
         <InquiryPanel key={roomId}/>
         <button onClick={()=>showSpace("scope")} disabled={!!busy||loading}><FolderOpen size={16}/>專案工作區{space?" · "+space.files.length+" 份":" · 加入資料"}</button>
         {board.sharing&&<button onClick={()=>showMemory(true)} disabled={!!busy||loading}>成員記憶 · {localOnly?"僅地端":selectedOnly?board.sharing.rounds?"核准文字與討論":"核准文字":"完整分享"}</button>}
-        <small>{space?"快照 "+space.version.slice(0,8)+" · "+(localOnly?"僅限 Ollama":selectedOnly?"雲端不直接讀取快照":"可分享給受邀成員")+(autonomous?" · 自主唯讀已開啟":" · 點工作區重新掃描"):localOnly?"僅限 Ollama":autonomous?"已啟用專案唯讀調查":"加入本機路徑，讓成員共同閱讀"}</small>
+        <small>{space?"快照 "+space.version.slice(0,8)+" · "+(localOnly?"本機與信任區網 Ollama":selectedOnly?"雲端不直接讀取快照":"可分享給受邀成員")+(autonomous?" · 自主唯讀已開啟":" · 點工作區重新掃描"):localOnly?"本機與信任區網 Ollama":autonomous?"已啟用專案唯讀調查":"加入本機路徑，讓成員共同閱讀"}</small>
         {board.meeting?.prep && board.meeting.prep.version===space?.version&&<button onClick={()=>showSpace("reports")}>準備報告</button>}
         {(space?.files.some(f=>f.editable)||!!board.workspace?.changes.length)&&<button onClick={()=>showSpace("changes")}>修改紀錄</button>}
       </div>}
@@ -410,14 +445,28 @@ export default function Studio() {
             }}><span className={"icon "+role}><Icon size={18}/></span>{label}<ArrowRight size={16}/></button>
           )}</div>
         </section>}
-        {messages.map(m => <Fragment key={m.id}><MessageRow message={m} members={members}
+        {messages.map(m => <Fragment key={m.id}><MessageRow message={m} members={members} hasItems={runs.some(run=>run.anchor===m.replyTo&&!!run.items?.length)}
           pending={m.agentId || busy || running || archived ? [] : questionMembers.filter(a => {
             const targets = JSON.parse(m.targets) as {id: string; source: string;meetingId?:string;version?:string}[];
             return targets.some(t => t.meetingId===meeting?.id && t.version===space?.version && t.id === a.id && t.source === sourceLabel(a))
               && !messages.some(reply => reply.replyTo === m.id && reply.agentId === a.id);
           })}
+          edit={!pending&&!editing&&!activeCoord&&(m.source===null||m.source==="會中提問"||m.source==="單人唯讀調查")?()=>editQuestion(m):undefined}
           retry={(agent,single) => send({message:m,agent,single})}
           task={archived || meeting ? undefined : () => open({kind:"task", body:m.body, owner:m.agentId ?? undefined})}/>
+          {runs.filter(run=>m.replyTo===run.anchor&&run.phase==="done"&&!!run.items?.length).map(run=>run.items&&(
+            <section className="draft-items" key={run.id}>
+              <strong>逐項核准草案 · 已核准 {run.items.filter(t=>t.approvedAt).length} / {run.items.length}</strong>
+              <p>核准只記錄同意的內容，派工與寫入另行確認。</p>
+              {run.items.map((item,index)=><div key={index}>
+                <b>{index+1}. {run.members[item.owner-1].name} · {item.deliverable}</b>
+                <p>驗收條件　{item.acceptance}</p>
+                <p>前置依賴　{item.prerequisite}</p>
+                {item.approvedAt&&<small>已核准 · {new Date(item.approvedAt).toLocaleString("zh-TW")}　</small>}
+                {!archived&&run.id===coord?.id&&<button className="mode-select" disabled={pending||!!busy||loading} onClick={()=>reviewItem(index,!item.approvedAt)}>
+                  {item.approvedAt?"撤回核准":"核准此項"}</button>}
+              </div>)}
+            </section>))}
           {runs.filter(c=>c.anchor===m.id).map(c=><CoordinationPanel key={c.id} run={c} messages={messages}/>)}
         </Fragment>)}
         {meeting?.phase==="decision" && <div ref={decisionRef}><Decisions key={meeting.id+":"+meeting.revision} m={meeting}
@@ -436,11 +485,17 @@ export default function Studio() {
         {archived ? <div className="archived">已封存 · 舊討論僅供查閱</div> : <>
         {!loading && !roomId ? <button className="primary" onClick={() => open({kind:"room"})}>新增討論串</button> :
         <div className="composer">
+          {editing&&<div className="coord-mode">正在更正第 {editing} 則，送出後原文保留供查閱。
+            <button className="mode-select" disabled={!!busy} onClick={()=>{setEditing(undefined);setDraft("");setSelection({key:modeKey,value:"auto"});}}>取消修改</button>
+          </div>}
           <MentionInput input={input} value={draft} setValue={setDraft} ready={questionMembers}
             placeholder={meeting?"用 @ 點名提問，或請他協調大家的意見。更新需求請按「補充需求」。":mode==="team"?"提出想討論的問題、目標或限制…":mode==="develop"?"輸入開發需求與驗收條件…":undefined}
             readOnly={pending || busy === "傳送中"} send={() => send()}/>
           {canCoordinate&&!!draft.trim()&&<div className="coord-mode" role="status">
-            <b>{wantsCoord?"送出後直接由 "+coordHost.name+" 主持協調":automatic?coordHost.name+" 判斷是否需要協調，開始前會先詢問你":"單次提問"}</b>
+            <b>{investigate?"唯讀調查 · "+coordHost.name+" · "+sourceLabel(coordHost):wantsCoord?"送出後直接由 "+coordHost.name+" 主持協調":automatic?coordHost.name+" 判斷是否需要協調，開始前會先詢問你":"單次提問"}</b>
+            {investigate&&<small>{canInvestigate?"搜尋 "+(space?.scope.roots.map(r=>r.path)??board.project?.roots??[]).join("、")+" 的原始碼，含快照外檔案，沿用排除清單。送出後本串限地端。":"需一位有讀取權限的地端成員、可用來源，且目前討論限地端。"}</small>}
+            {wantsCoord&&<label><input type="checkbox" checked={taskDraft} disabled={pending||!!busy}
+              onChange={e=>setTaskChoice(e.target.checked)}/> 產生逐項核准的派工草案</label>}
             {scopeKey&&<label><input type="checkbox" checked={liveSearch} disabled={pending||!!busy}
               onChange={e=>setSearchScope(e.target.checked?scopeKey:"")}/> 本次搜尋原始碼</label>}
             {wantsCoord&&(autonomous||space)&&<small>{liveSearch?"限地端 · 搜尋全部綁定來源內的程式碼，含快照外檔案，保留排除清單。啟用後本串將限地端。":
@@ -457,29 +512,30 @@ export default function Studio() {
               setDraft(next);
             }}/>
             <button className="tool" title="加入文字或程式碼檔案" onClick={() => file.current?.click()}><Paperclip size={18}/></button>
-            {meeting?<button className="mode-select" disabled={activeCoord||!!busy||pending||loading||!draft.trim()}
+            {meeting?<button className="mode-select" disabled={!!editing||investigate||activeCoord||!!busy||pending||loading||!draft.trim()}
               title="把輸入內容交給全體成員，重新釐清與提案"
               onClick={()=>{
                 if(confirm("將這段文字當作全隊的新需求？"+(space?"沿用已讀筆記並更新報告。":"")+"原提案與投票將失效。若只想問問題，請取消後按 Enter。"))
                   void controlMeeting("supplement",draft);
-              }}>補充需求</button>:<select className="mode-select" aria-label="工作模式" disabled={activeCoord||!!busy||running}
+              }}>補充需求</button>:<select className="mode-select" aria-label="工作模式" disabled={!!editing||activeCoord||!!busy||running}
               value={mode} onChange={e=>selectMode(e.target.value as typeof mode)}>
               {Object.entries(modes).map(([key,label])=><option key={key} value={key} disabled={developing&&key!=="chat"||!!space&&key==="develop"}>{label}</option>)}
             </select>}
-            {canCoordinate&&<select className="mode-select" title="本討論串會記住所選模式" aria-label="回覆方式" disabled={pending||!!busy}
+            {(canCoordinate||investigate||replyMode==="coordinate")&&<select className="mode-select" title="主持協調與唯讀調查只套用本次" aria-label="回覆方式" disabled={pending||!!busy}
               value={replyMode} onChange={e=>setReplyMode(e.target.value)}>
               <option value="auto">自主判斷</option>
               <option value="single">僅詢問</option>
-              <option value="coordinate">主持協調</option>
+              <option value="investigate" disabled={!canInvestigate}>唯讀調查</option>
+              {!editing&&<option value="coordinate" disabled={!canCoordinate}>主持協調</option>}
             </select>}
             {busy ? <button className="send" title="停止" onClick={() => request.current?.abort()}><Square size={15} fill="currentColor"/></button> :
-              <button className="send" title={wantsCoord?"直接交給 "+coordHost.name+" 協調":meeting?"送出提問":"傳送訊息"} disabled={wantsCoord&&!!coordIssue || running || pending || !draft.trim() || ((meeting || mode==="chat") && !recipients.length) || checking || loading} onClick={() => send()}>{wantsCoord?"交給 "+coordHost.name+" 協調":(meeting||mode==="chat")&&"提問"}<ArrowUp size={20} strokeWidth={2.5}/></button>}
+              <button className="send" title={wantsCoord?"直接交給 "+coordHost.name+" 協調":meeting?"送出提問":"傳送訊息"} disabled={replyMode==="coordinate"&&!canCoordinate || investigate&&!canInvestigate || wantsCoord&&!!coordIssue || running || pending || !draft.trim() || ((meeting || mode==="chat") && !recipients.length) || checking || loading} onClick={() => send()}>{editing?"更正並重送":investigate?"開始調查":wantsCoord?"交給 "+coordHost.name+" 協調":(meeting||mode==="chat")&&"提問"}<ArrowUp size={20} strokeWidth={2.5}/></button>}
           </div>
         </div>}
         <div className="hint"><div className={(meeting || mode==="chat") && issue && !checking ? "routing-error" : ""} aria-live="polite">
-          {running ? "自動派工進行中，暫停一般訊息" : wantsCoord ? coordHint : automatic ? hint : meeting ? questionHint :
+          {running ? "自動派工進行中，暫停一般訊息" : investigate ? "只由指定成員查證 · 不改檔、不派工" : wantsCoord ? coordHint : automatic ? hint : meeting ? questionHint :
             mode==="team"?space?"全員讀完快照並就緒後開始討論。":"送出後選擇成員，核准前只討論。":mode==="develop"?"送出後確認需求、分工及工具權限。":hint}</div>
-          <span>Enter {wantsCoord?"協調":meeting?"提問":"傳送"}　Shift + Enter 換行</span>
+          <span>Enter {editing?"更正":investigate?"調查":wantsCoord?"協調":meeting?"提問":"傳送"}　Shift + Enter 換行</span>
         </div></>}
       </div>
     </main>

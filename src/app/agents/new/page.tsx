@@ -1,3 +1,4 @@
+import { requireOperator } from "@/lib/operator";
 import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import {hostSettings} from "@/lib/admin-ollama";
@@ -16,6 +17,7 @@ const statuses: AgentStatus[] = ["active", "paused", "disabled"];
 
 async function createAgentAction(formData: FormData) {
   "use server";
+  await requireOperator();
 
   const selectedRoles = checkedValues(formData, "roles") as AgentRole[];
   const agent = await createAgent({

@@ -53,7 +53,7 @@ const messages: Record<string, string> = {
   "Invalid agent token": "成員權杖無效。",
   "Agent is not active": "成員尚未啟用。",
   "Unknown agent": "找不到此成員。",
-  "Missing Authorization bearer token or X-Agent-Id header": "缺少 Bearer 權杖或 X-Agent-Id 標頭。",
+  "Missing bearer token": "缺少 Bearer 權杖。",
   "RabbitMQ management API is not configured.": "尚未設定 RabbitMQ 管理 API。"
 };
 

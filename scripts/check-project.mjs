@@ -23,7 +23,7 @@ export async function checkProject(request,origin,original) {
   for(const endpoint of ["agents","tasks","agent-events","orchestrator/dispatch","watchdog/scan"]){
    const method=endpoint.includes("/")?"POST":"GET"
    const url=origin+"/api/"+endpoint
-   assert.equal((await fetch(url+"?projectId=missing",{method})).status,404)
+   assert.equal((await fetch(url+"?projectId=missing",{method,headers:{origin}})).status,404)
    if(endpoint==="agents"||endpoint==="tasks"){
     for(const [suffix,expected] of [["",original.project.id],["?projectId="+projectId,projectId]]){
      const data=await (await fetch(url+suffix)).json()

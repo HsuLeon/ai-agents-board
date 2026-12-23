@@ -1,3 +1,6 @@
+import { managedTask } from "@/lib/board-write";
+import {transitionSchema} from "@/lib/board-input";
+import { requireOperator } from "@/lib/operator";
 import { label } from "@/lib/ui-text";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -30,6 +33,8 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
     notFound();
   }
 
+  const managed=managedTask(task);
+  const revision=task.revision;
   const owner = task.currentOwnerAgentId ? await getAgent(task.currentOwnerAgentId) : undefined;
   const nextStatuses = allowedTransitions[task.status];
   const activity = taskActivity(task);
@@ -40,10 +45,12 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function transitionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     await transitionTask({
       taskId: id,
-      toStatus: String(formData.get("toStatus") ?? "blocked") as TaskStatus,
+      revision,
+      toStatus: transitionSchema.shape.toStatus.parse(formData.get("toStatus")),
       reason: optionalString(formData.get("reason")),
       requestedChanges: lines(formData.get("requestedChanges")),
       actorType: "human"
@@ -56,6 +63,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function addCriterionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const description = String(formData.get("description") ?? "").trim();
     if (description) {
@@ -66,17 +74,19 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function toggleCriterionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const criterionId = String(formData.get("criterionId") ?? "");
     const checked = String(formData.get("checked") ?? "") === "true";
     if (criterionId) {
-      await setAcceptanceCriterionChecked(criterionId, checked);
+      await setAcceptanceCriterionChecked(id,criterionId, checked);
       revalidatePath(`/tasks/${id}`);
     }
   }
 
   async function addQuestionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const question = String(formData.get("question") ?? "").trim();
     const targetRole = optionalString(formData.get("targetRole")) as AgentRole | undefined;
@@ -91,13 +101,14 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function answerQuestionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const questionId = String(formData.get("questionId") ?? "");
     const answer = String(formData.get("answer") ?? "").trim();
     const createDecision = String(formData.get("createDecision") ?? "") === "on";
     if (questionId && answer) {
       await answerTaskQuestion({
-        id: questionId,
+        id: questionId,taskId:id,
         answer,
         resolve: true,
         createDecision,
@@ -112,6 +123,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function addDecisionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const decision = String(formData.get("decision") ?? "").trim();
     if (decision) {
@@ -127,6 +139,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function addQaReportAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const recommendation = String(formData.get("recommendation") ?? "needs_human_review") as
       | "pass"
@@ -155,6 +168,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
 
   async function addAcceptanceReportAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const decision = String(formData.get("decision") ?? "needs_more_qa") as
       | "accepted"
@@ -197,10 +211,10 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
           <Link className="button" href="/board">
             任務看板
           </Link>
-          <Link className="button" href={`/tasks/${task.id}/edit`}>
+          {managed?<span className="pill">聊天室派工 · 僅供檢視</span>:<Link className="button" href={`/tasks/${task.id}/edit`}>
             <Pencil size={16} />
             編輯任務
-          </Link>
+          </Link>}
         </div>
       </section>
 
@@ -275,7 +289,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             <h2>驗收條件</h2>
             <div className="stack">
               {task.acceptanceCriteria.map((criterion) => (
-                <form className="check-row" action={toggleCriterionAction} key={criterion.id}>
+                <form className="check-row" action={toggleCriterionAction} key={criterion.id}><fieldset disabled={managed} style={{display:"contents"}}>
                   <input name="criterionId" type="hidden" value={criterion.id} />
                   <input name="checked" type="hidden" value={String(!criterion.checked)} />
                   <button className={criterion.checked ? "button" : "button primary"} type="submit">
@@ -285,9 +299,9 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                   <span>
                     <strong>{criterion.checked ? "已確認" : "待確認"}</strong> {criterion.description}
                   </span>
-                </form>
+                </fieldset></form>
               ))}
-              <form className="form compact-form" action={addCriterionAction}>
+              <form className="form compact-form" action={addCriterionAction}><fieldset disabled={managed} style={{display:"contents"}}>
                 <div className="field">
                   <label htmlFor="description">新增驗收條件</label>
                   <input id="description" name="description" placeholder="新增驗收條件" />
@@ -295,7 +309,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                 <button className="button" type="submit">
                   新增驗收條件
                 </button>
-              </form>
+              </fieldset></form>
             </div>
           </section>
 
@@ -312,7 +326,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                     {question.targetAgentId ? <span className="pill">詢問 {question.targetAgentId}</span> : null}
                   </div>
                   <h2>{question.question}</h2>
-                  <form className="form" action={answerQuestionAction}>
+                  <form className="form" action={answerQuestionAction}><fieldset disabled={managed} style={{display:"contents"}}>
                     <input name="questionId" type="hidden" value={question.id} />
                     <div className="field">
                       <label htmlFor={`answer-${question.id}`}>回覆內容</label>
@@ -327,7 +341,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                     <button className="button primary" type="submit">
                       儲存回覆
                     </button>
-                  </form>
+                  </fieldset></form>
                 </article>
               ))}
               {resolvedQuestions.length > 0 ? (
@@ -463,7 +477,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             {nextStatuses.length === 0 ? (
               <p className="muted">目前無法變更階段。</p>
             ) : (
-              <form className="form" action={transitionAction}>
+              <form className="form" action={transitionAction}><fieldset disabled={managed} style={{display:"contents"}}>
                 <div className="field">
                   <label htmlFor="toStatus">移至</label>
                   <select id="toStatus" name="toStatus">
@@ -485,7 +499,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
                 <button className="button primary" type="submit">
                   更新狀態
                 </button>
-              </form>
+              </fieldset></form>
             )}
           </section>
 
@@ -493,7 +507,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
             <h2>
               <MessageSquarePlus size={16} /> 提出問題
             </h2>
-            <form className="form" action={addQuestionAction}>
+            <form className="form" action={addQuestionAction}><fieldset disabled={managed} style={{display:"contents"}}>
               <div className="field">
                 <label htmlFor="question">問題內容</label>
                 <textarea id="question" name="question" placeholder="新增需要釐清的問題" />
@@ -516,14 +530,14 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               <button className="button" type="submit">
                 送出問題
               </button>
-            </form>
+            </fieldset></form>
           </section>
 
           <section className="panel">
             <h2>
               <ShieldCheck size={16} /> 驗測報告
             </h2>
-            <form className="form" action={addQaReportAction}>
+            <form className="form" action={addQaReportAction}><fieldset disabled={managed} style={{display:"contents"}}>
               <div className="field">
                 <label htmlFor="qa-summary">驗測摘要</label>
                 <textarea id="qa-summary" name="summary" placeholder="驗測摘要" />
@@ -555,14 +569,14 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               <button className="button" type="submit">
                 新增驗測報告
               </button>
-            </form>
+            </fieldset></form>
           </section>
 
           <section className="panel">
             <h2>
               <ClipboardCheck size={16} /> 驗收
             </h2>
-            <form className="form" action={addAcceptanceReportAction}>
+            <form className="form" action={addAcceptanceReportAction}><fieldset disabled={managed} style={{display:"contents"}}>
               <div className="field">
                 <label htmlFor="acceptance-summary">驗收摘要</label>
                 <textarea id="acceptance-summary" name="summary" placeholder="專案經理驗收摘要" />
@@ -586,12 +600,12 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               <button className="button" type="submit">
                 新增驗收報告
               </button>
-            </form>
+            </fieldset></form>
           </section>
 
           <section className="panel">
             <h2>新增決策</h2>
-            <form className="form" action={addDecisionAction}>
+            <form className="form" action={addDecisionAction}><fieldset disabled={managed} style={{display:"contents"}}>
               <div className="field">
                 <label htmlFor="decision">決策內容</label>
                 <textarea id="decision" name="decision" placeholder="記錄已確認且會影響後續工作的決策" />
@@ -607,7 +621,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
               <button className="button" type="submit">
                 儲存決策
               </button>
-            </form>
+            </fieldset></form>
           </section>
         </aside>
       </section>

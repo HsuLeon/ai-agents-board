@@ -43,7 +43,7 @@ const descriptions: Record<string, string> = {
   "Deprovision agent RabbitMQ wake queue": "刪除成員的 RabbitMQ 喚醒佇列",
   "Deletes the durable per-agent wake queue. RabbitMQ removes its bindings when the queue is deleted.": "移除成員專屬的持久佇列。RabbitMQ 會一併移除綁定規則。",
   "Get authenticated agent": "取得已驗證的成員資料",
-  "Returns the agent matched by bearer token or local X-Agent-Id fallback.": "根據 Bearer 權杖或本機備用的 X-Agent-Id 回傳對應成員。",
+  "Returns the agent matched by bearer token.": "根據 Bearer 權杖 回傳對應成員。",
   "List recent agent event outbox records": "列出近期事件發送紀錄",
   "Human/admin endpoint for inspecting RabbitMQ wake events and publish status.": "供使用者及管理員查看 RabbitMQ 喚醒事件與發送狀態。",
   "List events visible to authenticated agent": "列出目前成員可查看的事件",
@@ -151,7 +151,6 @@ export default function ApiDocsPage() {
                             <KeyRound size={13} />
                             Bearer 權杖
                           </span>
-                          <span className="pill">備用驗證方式 X-Agent-Id</span>
                         </div>
                       ) : null}
                       {requestExample !== undefined ? (
@@ -177,9 +176,8 @@ export default function ApiDocsPage() {
         <aside className="stack">
           <section className="panel">
             <h2>身分驗證</h2>
-            <p className="muted">正式執行端請使用 Bearer 權杖。本機測試腳本可使用 X-Agent-Id。</p>
-            <pre>{`Authorization: Bearer <agent-token>
-X-Agent-Id: agent-engineer-01`}</pre>
+            <p className="muted">正式執行端請使用 Bearer 權杖。本機測試也需要權杖。</p>
+            <pre>{`Authorization: Bearer <agent-token>`}</pre>
           </section>
 
           <section className="panel subtle-panel">
@@ -195,8 +193,8 @@ X-Agent-Id: agent-engineer-01`}</pre>
             <div className="stack">
               <p>1. 取得目前任務</p>
               <p>2. 取得可承接的任務</p>
-              <p>3. 確認任務內容</p>
-              <p>4. 認領任務</p>
+              <p>3. 認領任務，排隊時先等待</p>
+              <p>4. 取得租約後確認任務內容</p>
               <p>5. 定期回報狀態與進度</p>
               <p>6. 提問或提交報告</p>
             </div>

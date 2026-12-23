@@ -759,3 +759,11 @@ pre {
 .form .board-tools fieldset {border:0;padding:0}
 .form .board-tools fieldset label {display:inline-flex;gap:5px;margin:6px 16px 0 0}
 .form .board-tools small {color:#516686;line-height:1.6}
+
+.draft-items { margin: 0 auto 24px; max-width: 920px; padding: 16px; border: 1px solid #d1dff6; border-radius: 12px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.draft-items > div { margin-top: 12px; padding-top: 12px; border-top: 1px solid #e5ebf5; }
+.draft-items p { margin: 4px 0 8px; color: #425574; }
+.draft-items small { color: #107453; }
+.draft-items button { padding: 6px 12px; background: #edf3ff; color: #204caf; border: 1px solid #d4e2ff; border-radius: 8px; font-weight: 600; }
+.draft-items button:hover { background: #dbe8ff; }
+.composer .coord-mode small { overflow-wrap: anywhere; min-width: 0; }

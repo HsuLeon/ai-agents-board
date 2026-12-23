@@ -1,3 +1,5 @@
+import {managedTask} from "@/lib/board-write";
+import { requireOperator } from "@/lib/operator";
 import { label } from "@/lib/ui-text";
 import { notFound, redirect } from "next/navigation";
 import { getTask, listAgents, updateTask } from "@/lib/db";
@@ -15,12 +17,15 @@ export default async function EditTaskPage({ params }: { params: Promise<{ id: s
     notFound();
   }
 
+  if(managedTask(task))redirect("/tasks/"+id);
+  const revision=task.revision;
   const agents=await listAgents(task.projectId);
   async function updateTaskAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     await updateTask({
-      id,
+      id,revision,
       title: String(formData.get("title") ?? "").trim(),
       priority: Number(formData.get("priority") ?? 50),
       currentOwnerAgentId: optionalString(formData.get("currentOwnerAgentId")),

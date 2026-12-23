@@ -34,13 +34,7 @@ Authorization: Bearer <agent-token>
 
 Tokens are generated from the Agent edit screen. The plaintext token is shown once. The database stores only a SHA-256 hash plus `tokenLastUsedAt`.
 
-For local MVP testing, the app still accepts:
-
-```http
-X-Agent-Id: <agent-id>
-```
-
-This fallback is for development and the visual Worker Console only.
+All clients require a token. See [authorization](agent-api-auth.md). Local management writes require a matching Origin and task transitions require the current revision. Worker tokens never grant operator rights.
 
 ## Minimum Worker Loop
 
@@ -48,7 +42,7 @@ This fallback is for development and the visual Worker Console only.
 2. Call `GET /api/agents/me/inbox`.
 3. Follow `recommendedNextAction`.
 4. If a task should be resumed, read its context, latest progress report, artifacts, leases, and open questions.
-5. If a task should be claimed, call `POST /api/tasks/:id/acknowledge`, then `POST /api/tasks/:id/claim`.
+5. If a task should be claimed, call `POST /api/tasks/:id/claim`, check queued, then `POST /api/tasks/:id/acknowledge`.
 6. During work, call `POST /api/tasks/:id/heartbeat` regularly.
 7. At every checkpoint, call `POST /api/tasks/:id/progress`.
 8. If the worker cannot continue, set `needsResponse=true` and an explicit waiting status.
@@ -147,7 +141,7 @@ Use this when PM input is truly required:
 
 ## Worker Console
 
-The app includes `/worker` as a visual test console. It calls the same API endpoints a real worker should call and can use either bearer token auth or the local `X-Agent-Id` fallback:
+The app includes `/worker` as a visual test console. It calls the same API endpoints a real worker should call and requires a bearer token.
 
 - `GET /api/agents/me/tasks/available`
 - `GET /api/agents/me/tasks/current`
@@ -165,28 +159,22 @@ Use this page to verify the contract before connecting a real Codex, Claude, or 
 
 The repository includes `scripts/mock-worker.mjs` for API-only integration testing.
 
-Run with the local fallback:
+Set AAB_AGENT_TOKEN for the intended role in a private environment, then run the mock worker.
 
-```powershell
-npm.cmd run worker:mock -- --agent agent-engineer-01
-```
-
-Run with a generated agent token:
-
-```powershell
-npm.cmd run worker:mock -- --token aab_xxx
-```
+~~~powershell
+npm.cmd run worker:mock
+~~~
 
 Useful modes:
 
 ```powershell
-npm.cmd run worker:mock -- --agent agent-engineer-01 --mode checkpoint
-npm.cmd run worker:mock -- --agent agent-engineer-01 --mode question
-npm.cmd run worker:mock -- --agent agent-engineer-01 --mode waiting_pm
-npm.cmd run worker:mock -- --agent agent-engineer-01 --mode complete
-npm.cmd run worker:mock -- --agent agent-engineer-01 --mode fail
-npm.cmd run worker:mock -- --agent agent-qa-01 --mode qa-pass --task task-002
-npm.cmd run worker:mock -- --agent agent-pm-01 --mode accept --task task-001
+npm.cmd run worker:mock -- --mode checkpoint
+npm.cmd run worker:mock -- --mode question
+npm.cmd run worker:mock -- --mode waiting_pm
+npm.cmd run worker:mock -- --mode complete
+npm.cmd run worker:mock -- --mode fail
+npm.cmd run worker:mock -- --mode qa-pass --task task-002
+npm.cmd run worker:mock -- --mode accept --task task-001
 ```
 
 The default `checkpoint` mode writes `progress_reported` with `needsResponse=false`, which models a Codex checkpoint that should continue later rather than blocking PM or QA.
@@ -254,7 +242,7 @@ Guideline:
 Queue-drain helpers:
 
 ```powershell
-npm.cmd run worker:mock -- --agent agent-engineer-01 --release-current --drain
+npm.cmd run worker:mock -- --release-current --drain
 ```
 
 `--release-current` releases the highest-priority current task that is consuming capacity. `--drain` then looks for the next queued or assigned task owned by that worker.

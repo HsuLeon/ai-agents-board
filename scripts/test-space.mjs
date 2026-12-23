@@ -108,6 +108,15 @@ export async function testSpace(call,roster) {
   assert.equal((await call({action:"memory",roomId:legacy.id,agentId:roster.engineer.id})).notes.length,0);
   const sendCloud=()=>call({action:"send",roomId:rid,version:v,meetingId:before.id,body:"QUESTION",targets:[{id:roster.engineer.id,source:"Claude"}]});
   const respond=(q,expected=200)=>call({action:"reply",roomId:rid,messageId:q.id,agentId:roster.engineer.id},expected);
+  const isolatedSecret=(await call({action:"room",name:"Secret rejection"})).id;
+  const blocked=await call({action:"send",roomId:isolatedSecret,body:"secret=demoonly",targets:[{id:roster.engineer.id,source:"Claude"}]});
+  const refusal=await call({action:"reply",roomId:isolatedSecret,messageId:blocked.id,agentId:roster.engineer.id},502);
+  assert.match(refusal.error,/憑證/);
+  assert.doesNotMatch(refusal.error,/demoonly/);
+  await call({action:"memory",roomId:isolatedSecret,revision:0,sharing:{mode:"selected",rounds:false,
+    entries:[{id:roster.engineer.id,approved:"token=demoonly",pin:""}]}});
+  const approved=await call({action:"send",roomId:isolatedSecret,body:"review",targets:[{id:roster.engineer.id,source:"Claude"}]});
+  assert.match((await call({action:"reply",roomId:isolatedSecret,messageId:approved.id,agentId:roster.engineer.id},502)).error,/憑證/);
   const prompt=(await respond(await sendCloud())).body;
   assert.match(prompt,/APPROVED-ONLY/);
   assert.match(prompt,/QUESTION/);
@@ -222,9 +231,25 @@ export async function testSpace(call,roster) {
   assert.equal(pendingReport.report,"");
   assert.ok(pendingReport.notes.length);
   assert.equal(missing.prep.readers.filter(r=>r.report).length,3);
-  await writeFile(join(dir,"new.cpp"),"// test\nvoid LiveOnlyMarker() {}\n");
+  await writeFile(join(dir,"new.cpp"),"// before disk change\n");
   await writeFile(join(dir,".hidden.cpp"),"LiveOnlyMarker");
   await writeFile(join(dir,"unsafe.h"),'password="test-fixture-only"; // LiveOnlyMarker');
+  {
+    const probeRoom=(await call({action:"room",name:"單人調查"})).id;
+    const testScope={...scope,roots:[{path:dir,local:true,write:false}]};
+    const preview=await call({action:"workspace",roomId:probeRoom,command:"preview",scope:testScope});
+    await call({action:"workspace",roomId:probeRoom,command:"bind",scope:testScope,expected:preview.version});
+    await writeFile(join(dir,"new.cpp"),"// test\nvoid LiveOnlyMarker() {}\n");
+    const probe={action:"send",roomId:probeRoom,investigate:true,body:"SINGLE-LOOKUP",targets:[roster.pm],version:preview.version};
+    await call({...probe,targets:[roster.pm,roster.qa]},409);
+    const one=await call(probe);
+    const response=await call({action:"reply",roomId:probeRoom,messageId:one.id,agentId:roster.pm.id});
+    assert.match(response.body,/new.cpp verified/);
+    const result=await call({action:"load",roomId:probeRoom});
+    assert.equal(result.coordination,null);
+    assert.ok(result.workspace.restricted);
+    console.log("Single local investigation with scoped read permission passed");
+  }
   await writeFile(join(parent,"external","outside.h"),"LiveOnlyMarker");
   await call({action:"coordinate",command:"start",trigger:"manual",roomId,version,meetingId:missing.id,
     host:roster.pm,topic:"READING",policyRevision:(await load()).sharing.revision});

@@ -1,121 +1,17 @@
-# LAN Deployment Notes
+# 區網部署與存取範圍
 
-This project can run as an internal-only coordination server for AI agents on the same LAN.
+## 一台本機網站搭配多台 Ollama
 
-## Deployment Goal
+網站預設綁定 127.0.0.1:3000。以 Start-Board.cmd 啟動後，直接從編輯成員畫面設定各自的 Ollama IPv4。網站向外送出請求，無須對其他電腦開放管理頁面。Ollama 使用 HTTP 11434，請只填寫信任的主機。跨機傳輸未加密，含私密資料時應使用受保護的網路。
 
-The server hosts the web UI, API routes, and database. Agent runtimes on other LAN machines call the API with their own bearer tokens, pull work, run their local tools, and write progress back to the platform.
+工作區的「僅限本機與信任區網」禁止雲端取得資料。核准文字、討論回合與完整分享仍依討論串設定執行。機密偵測涵蓋部分認證字串，無法取代人工審閱。檔案、歷史記憶或本次問題觸發檢查時，系統會停止該次傳送。
 
-## Network Shape
+## 其他電腦要執行 Worker
 
-```text
-Human browser
-  -> http://<board-lan-host>:3000
+1. 完成正式建置並確認資料庫已遷移。
+2. 在主機上執行 npm.cmd run start:lan。此指令及既有 dev:lan、dev:clean:lan 別名只在 127.0.0.1:3301 提供 Worker 入口，不再開放整個管理網站。
+3. 透過組織核准的加密通道將遠端執行端本機連接埠轉送到網站電腦的 127.0.0.1:3301。不要轉送管理網站的 3000 埠。
+4. 在執行端設定 AAB_BASE_URL 與 AAB_AGENT_TOKEN。先讀取 /api/agents/me 比對身分。可用 npm.cmd run worker:mock 測試。
+5. 依 [授權規則](agent-api-auth.md) 驗證工作。停止額外入口不影響管理站對區網 Ollama 的連線。
 
-Codex / Claude / OpenClaw worker machines
-  -> http://<board-lan-host>:3000/api/...
-
-AI Agents Board host
-  -> Next.js app
-  -> Prisma database
-```
-
-The board host must listen on a LAN-reachable interface. `localhost` or `127.0.0.1` only works from the same machine.
-
-## Development LAN Run
-
-Run the app on all interfaces:
-
-```powershell
-npm.cmd run dev:clean:lan
-```
-
-Then open from another LAN machine:
-
-```text
-http://<board-lan-ip>:3000
-```
-
-Example:
-
-```text
-http://192.168.1.10:3000
-```
-
-## Production-Like LAN Run
-
-Build and start:
-
-```powershell
-npm.cmd run build
-npm.cmd run start:lan
-```
-
-For a long-running setup, put this behind a process manager or Windows service later. The MVP can start manually while the design is still evolving.
-
-## Firewall Rules
-
-Recommended MVP posture:
-
-- Allow inbound TCP only on the app port, for example `3000`.
-- Scope the rule to the private LAN subnet, for example `192.168.1.0/24`.
-- Do not expose the app to the public internet.
-- Keep PostgreSQL on loopback. Do not share database credentials, backups or legacy SQLite files.
-- Keep agent tokens out of screenshots, chat logs, and source control.
-
-## Agent Token Setup
-
-1. Open `/agents`.
-2. Edit the agent profile.
-3. Click `Reset API token`.
-4. Save the shown token into the worker machine environment.
-5. The token is shown only once. Reset it if lost.
-
-Worker environment example:
-
-```powershell
-$env:AAB_BASE_URL="http://192.168.1.10:3000"
-$env:AAB_AGENT_TOKEN="aab_xxx"
-npm.cmd run worker:mock -- --token $env:AAB_AGENT_TOKEN --base-url $env:AAB_BASE_URL
-```
-
-## Current Auth Modes
-
-Preferred:
-
-```http
-Authorization: Bearer <agent-token>
-```
-
-Local MVP fallback:
-
-```http
-X-Agent-Id: <agent-id>
-```
-
-Use the fallback only for local testing or the visual Worker Console.
-
-## Required API Reachability
-
-From each worker machine, verify:
-
-```powershell
-Invoke-RestMethod -Headers @{ Authorization = "Bearer <agent-token>" } `
-  -Uri http://<board-lan-ip>:3000/api/agents/me
-```
-
-Expected result: JSON containing the agent profile.
-
-## Operational Boundaries
-
-The platform coordinates work. It does not yet sandbox or supervise the local tools that an AI agent runs. Each agent machine should still be treated as a separate execution environment with its own filesystem permissions, repo checkout, secrets, and safety rules.
-
-## Minimum LAN Checklist
-
-- Board host has a stable LAN IP or internal DNS name.
-- App runs with `dev:clean:lan` or `start:lan`.
-- Firewall allows only trusted LAN clients to the app port.
-- Each agent has its own token.
-- Each worker machine has `AAB_BASE_URL` and token configured.
-- Worker adapter can call `/api/agents/me` successfully.
-- Worker adapter writes heartbeat and progress reports during work.
+單人模式信任網站主機上的程式與登入者。不得對外公開管理站、透過一般反向代理轉送，或直接把 next start 綁到所有介面。

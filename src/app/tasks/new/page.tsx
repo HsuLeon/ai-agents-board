@@ -1,3 +1,4 @@
+import { requireOperator } from "@/lib/operator";
 import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import { redirect } from "next/navigation";
@@ -13,6 +14,7 @@ const roles: Array<AgentRole | ""> = ["", "pm", "engineer", "qa", "reviewer", "o
 
 async function createTaskAction(formData: FormData) {
   "use server";
+  await requireOperator();
 
   const ownerAgentId = optionalString(formData.get("currentOwnerAgentId"));
   const ownerRole = optionalString(formData.get("currentOwnerRole")) as AgentRole | undefined;

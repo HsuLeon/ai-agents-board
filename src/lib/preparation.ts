@@ -1,3 +1,4 @@
+import {UserError} from "@/lib/reply-stream";
 import {policy} from "./agent-memory";
 import {z} from "zod";
 import {getAgent} from "./db";
@@ -48,7 +49,7 @@ function preparationError(error:unknown,report:boolean){
     if(error.name==="TimeoutError")return stage+"請求逾時。";
     if(error.name==="AbortError")return stage+"請求已中斷。";
     if(error instanceof TypeError&&error.message.includes("fetch failed"))return stage+"無法連線到模型服務。";
-    if(/[\u4e00-\u9fff]/.test(error.message))return stage+"："+error.message.slice(0,260);
+    if(error instanceof UserError)return stage+"："+error.message.slice(0,260);
   }
   return stage+"處理失敗，請檢查模型連線。";
 }
@@ -82,15 +83,15 @@ async function analyze(m:Meeting,i:number,snap:Snapshot,member:Member,signal:Abo
     '根據筆記提出精簡準備報告，不逐檔重述。summary 以 150 字內說明整體理解，findings 選 3 個具檔名行號的關鍵發現，合計 450 字內，questions 以 150 字內列出待釐清事項，無則填「目前無」。可進入討論才填 ready=true。只輸出 JSON {"summary":"摘要","findings":"具體發現","questions":"目前無","ready":true}。'
   ]).join("\n");
   const {body}=await complete(member,prompt,signal,{roomId:m.roomId,purpose:"full"},format);
-  if(!body.trim())throw Error("模型回傳空白內容。");
+  if(!body.trim())throw new UserError("模型回傳空白內容。");
   const raw=JSON.parse(body.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,""));
   if(reading) {
     const data=z.record(note).parse(raw);
-    if(keys.some(k=>!data[k]) || Object.keys(data).length!==keys.length)throw Error("分段回覆不完整。");
+    if(keys.some(k=>!data[k]) || Object.keys(data).length!==keys.length)throw new UserError("分段回覆不完整。");
     return {notes:Object.fromEntries(group.map((n,j)=>[s.segments[n].key,data[keys[j]]]))};
   }
   const result=reportSchema.parse(raw);
-  if(!result.ready)throw Error("尚未就緒，請補充需求。"+result.questions.slice(0,240));
+  if(!result.ready)throw new UserError("尚未就緒，請補充需求。"+result.questions.slice(0,240));
   return {report:["理解　"+result.summary,"發現　"+result.findings,"待釐清　"+(result.questions||"無")].join("\n")};
 }
 export async function inspectVersion(s:Space) {

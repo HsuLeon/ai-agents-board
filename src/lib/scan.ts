@@ -1,3 +1,5 @@
+import {secret} from "./secret";
+import {UserError} from "./reply-stream";
 import {createHash} from "node:crypto";
 import {homedir} from "node:os";
 import {basename,dirname,isAbsolute,join,normalize,parse,relative,resolve,sep} from "node:path";
@@ -6,10 +8,10 @@ import {documentFile,extract} from "./extract";
 import type {Scope,Space,SourceFile} from "./space";
 
 export const hash=(s:string|Buffer)=>createHash("sha256").update(s).digest("hex");
-export class WorkspaceError extends Error {}
+export class WorkspaceError extends UserError {}
 export const blocked=/^(?:\.|node_modules$|vendor$|dist$|out$|build$|coverage$|obj$|bin$|__pycache__$|windows$|appdata$|programdata$|program files(?: \(x86\))?$|system volume information$)|(?:^|[._-])(?:passw(?:or)?d|secret[s]?|credentials?|api[_-]?key|private[_-]?key|tokens?|id_rsa|id_ed25519|auth|cookies?|env)(?:$|[._-])|(?:\.min\.(css|js)|\.pem|\.key|\.pfx|\.db|\.sqlite|\.log|\.lock)$/i;
 const allowed=/^(?:readme|license|makefile|dockerfile|cmakelists\.txt)$|\.(?:txt|md|rst|adoc|jsonc?|ya?ml|toml|xml|csv|tsv|ini|conf|cfg|properties|sln|vcproj|vcxproj|csproj|gradle|cmake|sql|graphql|proto|py|rb|php|java|kt|swift|go|rs|scala|c|cc|cpp|cxx|h|hpp|hh|hxx|cs|vb|fs|vue|svelte|[cm]?[tj]sx?|html?|css|scss|less|sh|ps1|bat|cmd|lua|dart|r|pdf|docx|xlsx)$/i;
-export const secret=/-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|password|private[_-]?key|access[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?[^\s"'$<>]{6,}|(?:sk-(?:proj-|ant-)?|gh[pousr]_|AKIA)[\w-]{16,}/i;
+export {secret} from "./secret";
 const canonical=(p:string)=>process.platform==="win32"?p.toLowerCase():p;
 export async function safePath(input:string) {
   if(!isAbsolute(input)||input.includes("\0")||/^(?:[\\/]{2})/.test(input) ||

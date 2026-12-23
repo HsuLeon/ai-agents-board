@@ -1,3 +1,5 @@
+import { TokenReset } from "@/components/token-reset";
+import { requireOperator } from "@/lib/operator";
 import { label, systemText } from "@/lib/ui-text";
 import { formatDateTime } from "@/lib/activity";
 import {hostSettings} from "@/lib/admin-ollama";
@@ -22,10 +24,10 @@ export default async function EditAgentPage({
   searchParams
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ token?: string; rabbitmqStatus?: string; rabbitmqMessage?: string; error?: string }>;
+  searchParams: Promise<{ rabbitmqStatus?: string; rabbitmqMessage?: string; error?: string }>;
 }) {
   const { id } = await params;
-  const { token, rabbitmqStatus, rabbitmqMessage, error } = await searchParams;
+  const { rabbitmqStatus, rabbitmqMessage, error } = await searchParams;
   const agent = await getAgent(id);
   if (!agent) {
     notFound();
@@ -33,7 +35,7 @@ export default async function EditAgentPage({
   const deletionBlockers = await getAgentDeletionBlockers(id);
   const apiBaseUrl = process.env.NEXT_PUBLIC_AAB_BASE_URL ?? "http://localhost:3000";
   const rabbitMqQueueName = agentWakeQueueName(agent.id);
-  const tokenPlaceholder = token ?? "<agent-token>";
+  const tokenPlaceholder = "<agent-token>";
   const envExample = `AAB_BASE_URL=${apiBaseUrl}
 AAB_AGENT_ID=${agent.id}
 AAB_AGENT_TOKEN=${tokenPlaceholder}`;
@@ -48,6 +50,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
   async function updateAgentAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const selectedRoles = checkedValues(formData, "roles") as AgentRole[];
     await updateAgent(id, {
@@ -68,13 +71,14 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
   async function resetTokenAction() {
     "use server";
+    await requireOperator();
 
-    const newToken = await resetAgentToken(id);
-    redirect(`/agents/${id}/edit?token=${encodeURIComponent(newToken)}`);
+    return resetAgentToken(id);
   }
 
   async function provisionRabbitMqAction() {
     "use server";
+    await requireOperator();
 
     const currentAgent = await getAgent(id);
     if (!currentAgent) {
@@ -94,6 +98,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
   async function deprovisionRabbitMqAction() {
     "use server";
+    await requireOperator();
 
     const currentAgent = await getAgent(id);
     if (!currentAgent) {
@@ -113,6 +118,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
   async function deleteAgentAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     if (String(formData.get("confirmDelete") ?? "").trim() !== id) {
       redirect(`/agents/${id}/edit?error=${encodeURIComponent("請輸入完整的成員 ID 以確認刪除。")}`);
@@ -125,8 +131,9 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
 
     let target = "/agents";
     try {
-      await deprovisionRabbitMqForAgent(currentAgent);
       await deleteAgent(id);
+      try { await deprovisionRabbitMqForAgent(currentAgent); }
+      catch { console.warn("RabbitMQ queue cleanup pending",id); }
     } catch (deleteError) {
       target = `/agents/${id}/edit?error=${encodeURIComponent(deleteError instanceof Error ? deleteError.message : "無法刪除成員")}`;
     }
@@ -216,19 +223,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
               <span className="pill">{agent.hasApiToken ? "已啟用權杖" : "未設定權杖"}</span>
               {agent.tokenLastUsedAt ? <span className="pill">上次使用 {formatDateTime(agent.tokenLastUsedAt)}</span> : null}
             </div>
-            {token ? (
-              <div className="field">
-                <label htmlFor="api-token">新權杖</label>
-                <textarea id="api-token" readOnly value={token} />
-              </div>
-            ) : (
-              <p className="muted">重設後會產生新的權杖，請立即複製並妥善保存。</p>
-            )}
-            <form action={resetTokenAction}>
-              <button className="button danger" type="submit">
-                重設 API 權杖
-              </button>
-            </form>
+            <TokenReset reset={resetTokenAction} />
           </section>
 
           <section className="panel stack">
@@ -273,7 +268,7 @@ $env:AAB_AGENT_TOKEN="${tokenPlaceholder}"`;
             </div>
           </section>
 
-          <AgentConnectionTest agentId={agent.id} initialToken={token} />
+          <AgentConnectionTest agentId={agent.id} />
 
           <section className="panel stack">
             <h2>

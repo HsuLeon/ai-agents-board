@@ -1,9 +1,10 @@
+import { agentSchema,taskSchema,fieldText,roles,qaResult,acceptanceResult,transitionSchema } from "./board-input";
 import {activeProject} from "./projects";
 import {memberHost,hostPrefix} from "./ollama-host";
-import { prisma } from "./prisma";
+import { prisma, prisma as client } from "./prisma";
 import { createHash, randomBytes } from "crypto";
 import type { Prisma } from "@prisma/client";
-import { publishRabbitMqWakeSignal, routingKeyForAgentEvent } from "./rabbitmq";
+import { BoardError, boardWrite, lockProject, lockTask, managed, managedTask, writeState, type Tx } from "./board-write";
 import { activeTaskStatuses, canTransition } from "./workflow";
 import {
   activeWorkerStatuses,
@@ -152,7 +153,7 @@ function toTaskQuestion(question: PrismaTask["questions"][number]): TaskQuestion
 
 function toTask(task: NonNullable<PrismaTask>): Task {
   return {
-    id: task.id,projectId:task.projectId,
+    id: task.id,projectId:task.projectId,revision:task.revision,
     title: task.title,
     status: task.status as TaskStatus,
     priority: task.priority,
@@ -274,6 +275,7 @@ export async function createAgent(params: {
   maxConcurrentTasks: number;
   notes?: string;
 }) {
+  params=agentSchema.parse(params);
   const agent = await prisma.agent.create({
     data: {
       projectId:(await activeProject(params.projectId)).id,
@@ -309,8 +311,9 @@ export async function updateAgent(
     notes?: string;
   }
 ) {
+  params=agentSchema.parse(params);
   const agent = await prisma.agent.update({
-    where: { id },
+    where: { id,project:{archived:false} },
     data: {
       name: params.name,
       provider: params.provider,
@@ -335,7 +338,7 @@ export async function updateAgent(
 
 export async function getAgent(id: string) {
   const agent = await prisma.agent.findUnique({
-    where: { id },
+    where: { id,project:{archived:false} },
     ...agentIncludeArgs
   });
 
@@ -370,7 +373,7 @@ export async function listEventsForAgent(agentId: string, limit = 50) {
 
   const events = await prisma.agentEvent.findMany({
     where: {
-      taskId:{in:(await listTasks(agent.projectId)).map(t=>t.id)},
+      taskId:{in:(await listTasks(agent.projectId)).filter(t=>!managedTask(t)).map(t=>t.id)},
       OR: [{ targetAgentId: agentId }, { targetAgentId:null,targetRole: { in: agent.roles } }]
     },
     orderBy: { createdAt: "desc" },
@@ -380,7 +383,7 @@ export async function listEventsForAgent(agentId: string, limit = 50) {
   return events.map(toAgentEvent);
 }
 
-export async function emitAgentEvent(params: {
+async function emitAgentEvent(prisma:Tx,params: {
   type: string;
   targetAgentId?: string;
   targetRole?: AgentRole;
@@ -389,7 +392,6 @@ export async function emitAgentEvent(params: {
   reason?: string;
   payload?: unknown;
 }) {
-  const routingKey = routingKeyForAgentEvent(params);
   const payload = {
     eventType: params.type,
     agentId: params.targetAgentId,
@@ -412,50 +414,7 @@ export async function emitAgentEvent(params: {
     }
   });
 
-  if (!routingKey) {
-    const updated = await prisma.agentEvent.update({
-      where: { id: event.id },
-      data: {
-        publishStatus: "skipped",
-        publishMessage: "No target agent or role routing key."
-      }
-    });
-    return toAgentEvent(updated);
-  }
-
-  try {
-    const publish = await publishRabbitMqWakeSignal({
-      routingKey,
-      payload: {
-        eventId: event.id,
-        type: params.type,
-        agentId: params.targetAgentId,
-        role: params.targetRole,
-        taskId: params.taskId,
-        questionId: params.questionId,
-        reason: params.reason,
-        createdAt: event.createdAt.toISOString()
-      }
-    });
-    const updated = await prisma.agentEvent.update({
-      where: { id: event.id },
-      data: {
-        publishStatus: publish.status,
-        publishMessage: publish.message,
-        publishedAt: publish.status === "published" ? new Date() : null
-      }
-    });
-    return toAgentEvent(updated);
-  } catch (error) {
-    const updated = await prisma.agentEvent.update({
-      where: { id: event.id },
-      data: {
-        publishStatus: "failed",
-        publishMessage: error instanceof Error ? error.message : "RabbitMQ publish failed"
-      }
-    });
-    return toAgentEvent(updated);
-  }
+  return toAgentEvent(event);
 }
 
 export async function acknowledgeAgentEvent(eventId: string) {
@@ -470,7 +429,7 @@ export async function acknowledgeAgentEvent(eventId: string) {
 export async function getAgentDeletionBlockers(agentId: string) {
   const tasks = await listTasks();
   return tasks
-    .filter((task) => taskHasAgentLease(task, agentId, activeWorkerStatuses))
+    .filter(task=>taskHasAgentLease(task, agentId, activeWorkerStatuses) || (managedTask(task)&&task.currentOwnerAgentId===agentId))
     .map((task) => ({
       id: task.id,
       title: task.title,
@@ -480,23 +439,23 @@ export async function getAgentDeletionBlockers(agentId: string) {
 }
 
 export async function deleteAgent(agentId: string) {
-  const blockers = await getAgentDeletionBlockers(agentId);
-  if (blockers.length > 0) {
-    throw new Error(`Agent has ${blockers.length} active task lease(s). Release or reassign work before deleting.`);
-  }
-
-  await prisma.$transaction([
-    prisma.task.updateMany({
-      where: { currentOwnerAgentId: agentId },
-      data: { currentOwnerAgentId: null }
-    }),
-    prisma.agent.delete({ where: { id: agentId } })
-  ]);
+  return boardWrite(async tx=>{
+    const agent=await tx.agent.findUniqueOrThrow({where:{id:agentId}});
+    await lockProject(tx,agent.projectId);
+    const blocked=await tx.task.count({where:{OR:[
+      {leases:{some:{agentId,status:{in:activeWorkerStatuses}}}},
+      {currentOwnerAgentId:agentId,OR:[{artifacts:{some:managed}},{id:{startsWith:"job-"}}]},
+      {participants:{some:{agentId}},artifacts:{some:{id:{startsWith:"auto:"}}},status:{not:"done"}}
+    ]}});
+    if(blocked)throw new BoardError("成員仍在任務中，請先完成或解除指派。");
+    await tx.task.updateMany({where:{currentOwnerAgentId:agentId},data:{currentOwnerAgentId:null,revision:{increment:1}}});
+    await tx.agent.delete({where:{id:agentId}});
+  });
 }
 
 export async function getAgentByToken(token: string) {
-  const agent = await prisma.agent.findFirst({
-    where: { apiTokenHash: hashAgentToken(token) },
+  const agent = await prisma.agent.findUnique({
+    where: { apiTokenHash: hashAgentToken(token), project:{archived:false} },
     ...agentIncludeArgs
   });
 
@@ -504,10 +463,11 @@ export async function getAgentByToken(token: string) {
     return undefined;
   }
 
-  await prisma.agent.update({
-    where: { id: agent.id },
-    data: { tokenLastUsedAt: new Date() }
-  });
+  if(agent.status==="active"){
+    const updated = await prisma.agent.updateMany({where:{id:agent.id,apiTokenHash:agent.apiTokenHash,status:"active"},
+      data:{tokenLastUsedAt:new Date()}});
+    if(!updated.count)return undefined;
+  }
 
   return toAgent(agent);
 }
@@ -515,7 +475,7 @@ export async function getAgentByToken(token: string) {
 export async function resetAgentToken(agentId: string) {
   const token = generateAgentToken();
   await prisma.agent.update({
-    where: { id: agentId },
+    where: { id: agentId,project:{archived:false} },
     data: {
       apiTokenHash: hashAgentToken(token),
       tokenLastUsedAt: null
@@ -549,42 +509,49 @@ export async function createTask(params: {
   handoffNotes: string[];
   acceptanceCriteria: string[];
 }) {
-  const task = await prisma.task.create({
-    data: {
-      projectId:(await activeProject(params.projectId,params.roomId)).id,
-      title: params.title,
-      roomId: params.roomId,
-      status: params.status,
-      priority: params.priority,
-      currentOwnerAgentId: params.currentOwnerAgentId || null,
-      currentOwnerRole: params.currentOwnerRole || null,
-      context: {
-        create: {
-          goal: params.goal,
-          background: params.background,
-          requirements: JSON.stringify(params.requirements),
-          constraints: JSON.stringify(params.constraints),
-          handoffNotes: JSON.stringify(params.handoffNotes)
+  params={...params,...taskSchema.parse(params)};
+  const project=await activeProject(params.projectId,params.roomId);
+  return prisma.$transaction(async prisma=>{
+    await lockProject(prisma,project.id);
+    if(params.currentOwnerAgentId)await member(prisma,project.id,params.currentOwnerAgentId,params.currentOwnerRole);
+    const task = await prisma.task.create({
+      data: {
+        projectId:project.id,
+        title: params.title,
+        roomId: params.roomId,
+        status: params.status,
+        priority: params.priority,
+        currentOwnerAgentId: params.currentOwnerAgentId || null,
+        currentOwnerRole: params.currentOwnerRole || null,
+        context: {
+          create: {
+            goal: params.goal,
+            background: params.background,
+            requirements: JSON.stringify(params.requirements),
+            constraints: JSON.stringify(params.constraints),
+            handoffNotes: JSON.stringify(params.handoffNotes)
+          }
+        },
+        acceptanceCriteria: {
+          create: params.acceptanceCriteria.map((description) => ({ description }))
+        },
+        transitions: {
+          create: {
+            toStatus: params.status,
+            actorType: "human",
+            reason: "Task created"
+          }
         }
       },
-      acceptanceCriteria: {
-        create: params.acceptanceCriteria.map((description) => ({ description }))
-      },
-      transitions: {
-        create: {
-          toStatus: params.status,
-          actorType: "human",
-          reason: "Task created"
-        }
-      }
-    },
-    ...taskIncludeArgs
-  });
+      ...taskIncludeArgs
+    });
 
-  return toTask(task);
+    return toTask(task);
+  });
 }
 
 export async function updateTask(params: {
+  revision:number;
   id: string;
   title: string;
   priority: number;
@@ -596,48 +563,59 @@ export async function updateTask(params: {
   constraints: string[];
   handoffNotes: string[];
 }) {
-  const task = await prisma.task.update({
-    where: { id: params.id },
-    data: {
-      title: params.title,
-      priority: params.priority,
-      currentOwnerAgentId: params.currentOwnerAgentId || null,
-      currentOwnerRole: params.currentOwnerRole || null,
-      context: {
-        upsert: {
-          create: {
-            goal: params.goal,
-            background: params.background,
-            requirements: JSON.stringify(params.requirements),
-            constraints: JSON.stringify(params.constraints),
-            handoffNotes: JSON.stringify(params.handoffNotes)
-          },
-          update: {
-            goal: params.goal,
-            background: params.background,
-            requirements: JSON.stringify(params.requirements),
-            constraints: JSON.stringify(params.constraints),
-            handoffNotes: JSON.stringify(params.handoffNotes)
+  taskSchema.parse(params);
+  return boardWrite(async prisma=>{
+    const locked=await lockTask(prisma,params.id,"board",params.revision);
+    if(params.currentOwnerAgentId)await member(prisma,locked.projectId,params.currentOwnerAgentId,params.currentOwnerRole);
+    if(locked.currentOwnerAgentId!==(params.currentOwnerAgentId||null)||locked.currentOwnerRole!==(params.currentOwnerRole||null))
+      await closeLeases(prisma,locked.id);
+    await writeState(prisma,locked,{
+        title: params.title,
+        priority: params.priority,
+        currentOwnerAgentId: params.currentOwnerAgentId || null,
+        currentOwnerRole: params.currentOwnerRole || null,
+        context: {
+          upsert: {
+            create: {
+              goal: params.goal,
+              background: params.background,
+              requirements: JSON.stringify(params.requirements),
+              constraints: JSON.stringify(params.constraints),
+              handoffNotes: JSON.stringify(params.handoffNotes)
+            },
+            update: {
+              goal: params.goal,
+              background: params.background,
+              requirements: JSON.stringify(params.requirements),
+              constraints: JSON.stringify(params.constraints),
+              handoffNotes: JSON.stringify(params.handoffNotes)
+            }
           }
         }
-      }
-    },
-    ...taskIncludeArgs
-  });
+    });
+    const task=await prisma.task.findUniqueOrThrow({where:{id:params.id},...taskIncludeArgs});
 
-  return toTask(task);
+    return toTask(task);
+  });
 }
 
 export async function addAcceptanceCriterion(taskId: string, description: string) {
-  await prisma.acceptanceCriteria.create({
-    data: { taskId, description }
+  fieldText.parse(description);
+  return boardWrite(async prisma=>{
+    await lockTask(prisma,taskId,"board");
+    await prisma.acceptanceCriteria.create({
+      data: { taskId, description }
+    });
   });
 }
 
-export async function setAcceptanceCriterionChecked(id: string, checked: boolean) {
-  await prisma.acceptanceCriteria.update({
-    where: { id },
-    data: { checked }
+export async function setAcceptanceCriterionChecked(taskId:string, id: string, checked: boolean) {
+  return boardWrite(async prisma=>{
+    await lockTask(prisma,taskId,"board");
+    await prisma.acceptanceCriteria.update({
+      where: { id,taskId },
+      data: { checked }
+    });
   });
 }
 
@@ -648,30 +626,38 @@ export async function addTaskQuestion(params: {
   targetRole?: AgentRole;
   targetAgentId?: string;
 }) {
-  const question = await prisma.taskQuestion.create({
-    data: {
-      taskId: params.taskId,
-      question: params.question,
-      askedByAgentId: params.askedByAgentId,
+  fieldText.parse(params.question);
+  roles.optional().parse(params.targetRole);
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    if(params.askedByAgentId)await worker(prisma,task,params.askedByAgentId);
+    if(params.targetAgentId)await member(prisma,task.projectId,params.targetAgentId,params.targetRole);
+    const question = await prisma.taskQuestion.create({
+      data: {
+        taskId: params.taskId,
+        question: params.question,
+        askedByAgentId: params.askedByAgentId,
+        targetRole: params.targetRole,
+        targetAgentId: params.targetAgentId
+      }
+    });
+
+    await emitAgentEvent(prisma,{
+      type: "question_created",
+      targetAgentId: params.targetAgentId,
       targetRole: params.targetRole,
-      targetAgentId: params.targetAgentId
-    }
-  });
+      taskId: params.taskId,
+      questionId: question.id,
+      reason: "A question is targeted to this agent or role.",
+      payload: { question: params.question }
+    });
 
-  await emitAgentEvent({
-    type: "question_created",
-    targetAgentId: params.targetAgentId,
-    targetRole: params.targetRole,
-    taskId: params.taskId,
-    questionId: question.id,
-    reason: "A question is targeted to this agent or role.",
-    payload: { question: params.question }
+    return toTaskQuestion(question);
   });
-
-  return toTaskQuestion(question);
 }
 
 export async function answerTaskQuestion(params: {
+  taskId?:string;projectId?:string;
   id: string;
   answer: string;
   answeredByAgentId?: string;
@@ -680,52 +666,71 @@ export async function answerTaskQuestion(params: {
   decidedBy?: string;
   source?: string;
 }) {
-  const question = await prisma.taskQuestion.update({
-    where: { id: params.id },
-    data: {
-      answer: params.answer,
-      status: "answered",
-      answeredByAgentId: params.answeredByAgentId,
-      answeredAt: new Date(),
-      resolvedAt: params.resolve === false ? null : new Date()
-    }
-  });
-
-  if (params.createDecision) {
-    await prisma.taskDecision.create({
+  fieldText.parse(params.answer);
+  return boardWrite(async prisma=>{
+    await checkQuestion(prisma,params);
+    const question = await prisma.taskQuestion.update({
+      where: { id: params.id },
       data: {
-        taskId: question.taskId,
-        decision: params.answer,
-        decidedBy: params.decidedBy ?? "human",
-        source: params.source ?? `question:${question.id}`
+        answer: params.answer,
+        status: "answered",
+        answeredByAgentId: params.answeredByAgentId,
+        answeredAt: new Date(),
+        resolvedAt: params.resolve === false ? null : new Date()
       }
     });
-  }
 
-  if (question.askedByAgentId) {
-    await emitAgentEvent({
-      type: "question_answered",
-      targetAgentId: question.askedByAgentId,
-      taskId: question.taskId,
-      questionId: question.id,
-      reason: "A question asked by this agent was answered.",
-      payload: { answer: params.answer }
-    });
-  }
+    if (params.createDecision) {
+      await prisma.taskDecision.create({
+        data: {
+          taskId: question.taskId,
+          decision: params.answer,
+          decidedBy: params.decidedBy ?? "human",
+          source: params.source ?? `question:${question.id}`
+        }
+      });
+    }
 
-  return toTaskQuestion(question);
+    if (question.askedByAgentId) {
+      await emitAgentEvent(prisma,{
+        type: "question_answered",
+        targetAgentId: question.askedByAgentId,
+        taskId: question.taskId,
+        questionId: question.id,
+        reason: "A question asked by this agent was answered.",
+        payload: { answer: params.answer }
+      });
+    }
+
+    return toTaskQuestion(question);
+  });
 }
 
-export async function resolveTaskQuestion(params: { id: string; resolved: boolean }) {
-  const question = await prisma.taskQuestion.update({
-    where: { id: params.id },
-    data: {
-      status: params.resolved ? "answered" : "open",
-      resolvedAt: params.resolved ? new Date() : null
-    }
-  });
+export async function resolveTaskQuestion(params: { taskId:string; answeredByAgentId:string; id: string; resolved: boolean }) {
+  return boardWrite(async prisma=>{
+    await checkQuestion(prisma,params);
+    const question = await prisma.taskQuestion.update({
+      where: { id: params.id },
+      data: {
+        status: params.resolved ? "answered" : "open",
+        resolvedAt: params.resolved ? new Date() : null
+      }
+    });
 
-  return toTaskQuestion(question);
+    return toTaskQuestion(question);
+  });
+}
+
+async function checkQuestion(tx:Tx,params:{id:string;taskId?:string;projectId?:string;answeredByAgentId?:string;createDecision?:boolean}){
+  const q=await tx.taskQuestion.findUnique({where:{id:params.id,taskId:params.taskId}});
+  if(!q)throw new BoardError("問題未找到。",404);
+  const task=await lockTask(tx,q.taskId,"board");
+  if(params.projectId&&params.projectId!==task.projectId)throw new BoardError("專案不符。",403);
+  if(params.answeredByAgentId){
+    const a=await member(tx,task.projectId,params.answeredByAgentId,params.createDecision?"pm":undefined);
+    if(q.targetAgentId?q.targetAgentId!==a.id:!a.roles.includes(q.targetRole as AgentRole))
+      throw new BoardError("此問題未指派給你。",403);
+  }
 }
 
 export async function listQuestionsForAgent(agentId: string) {
@@ -736,10 +741,10 @@ export async function listQuestionsForAgent(agentId: string) {
 
   const questions = await prisma.taskQuestion.findMany({
     where: {
-      status: "open",task:{projectId:agent.projectId,project:{archived:false}},
+      status: "open",task:{projectId:agent.projectId,project:{archived:false},artifacts:{none:managed},NOT:{id:{startsWith:"job-"}}},
       OR: [
         { targetAgentId: agentId },
-        { targetRole: { in: agent.roles } }
+        { targetAgentId:null,targetRole: { in: agent.roles } }
       ]
     },
     orderBy: { createdAt: "asc" }
@@ -749,30 +754,36 @@ export async function listQuestionsForAgent(agentId: string) {
 }
 
 export async function addTaskDecision(params: {
+  agentId?:string;
   taskId: string;
   decision: string;
   decidedBy: string;
   source?: string;
 }) {
-  const decision = await prisma.taskDecision.create({
-    data: {
-      taskId: params.taskId,
-      decision: params.decision,
-      decidedBy: params.decidedBy,
-      source: params.source
-    }
-  });
+  fieldText.parse(params.decision);
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    if(params.agentId)await worker(prisma,task,params.agentId,"pm");
+    const decision = await prisma.taskDecision.create({
+      data: {
+        taskId: params.taskId,
+        decision: params.decision,
+        decidedBy: params.decidedBy,
+        source: params.source
+      }
+    });
 
-  return {
-    id: decision.id,
-    decision: decision.decision,
-    decidedBy: decision.decidedBy,
-    source: decision.source ?? undefined,
-    createdAt: decision.createdAt.toISOString()
-  };
+    return {
+      id: decision.id,
+      decision: decision.decision,
+      decidedBy: decision.decidedBy,
+      source: decision.source ?? undefined,
+      createdAt: decision.createdAt.toISOString()
+    };
+  });
 }
 
-export async function addQaReport(params: {
+async function addQaReport(prisma:Tx,params: {
   taskId: string;
   agentId?: string;
   summary: string;
@@ -805,7 +816,7 @@ export async function addQaReport(params: {
   };
 }
 
-export async function addAcceptanceReport(params: {
+async function addAcceptanceReport(prisma:Tx,params: {
   taskId: string;
   agentId?: string;
   summary: string;
@@ -842,35 +853,39 @@ export async function submitQaReport(params: {
   recommendation: QaReport["recommendation"];
   actorType?: "human" | "agent" | "system";
 }) {
-  const task = await getTask(params.taskId);
-  if (!task) {
-    throw new Error("Task not found");
-  }
+  fieldText.parse(params.summary);
+  qaResult.parse(params.recommendation);
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    if(task.status!=="qa")throw new BoardError("任務階段已變更。");
+    if(params.actorType==="agent")await worker(prisma,task,params.agentId!,"qa");
+    else if(params.agentId)await member(prisma,task.projectId,params.agentId,"qa");
 
-  const report = await addQaReport(params);
+    const report = await addQaReport(prisma,params);
 
-  if (params.recommendation === "pass" && task.status === "qa") {
-    await transitionTask({
-      taskId: params.taskId,
-      toStatus: "acceptance",
-      reason: "QA report recommendation: pass",
-      actorType: params.actorType ?? "agent",
-      actorAgentId: params.agentId
-    });
-  }
+    if (params.recommendation === "pass") {
+      await transitionIn(prisma,task,{
+        taskId: params.taskId,
+        toStatus: "acceptance",
+        reason: "QA report recommendation: pass",
+        actorType: params.actorType ?? "agent",
+        actorAgentId: params.agentId
+      });
+    }
 
-  if (params.recommendation === "fail" && task.status === "qa") {
-    await transitionTask({
-      taskId: params.taskId,
-      toStatus: "development",
-      reason: params.summary,
-      requestedChanges: params.issuesFound,
-      actorType: params.actorType ?? "agent",
-      actorAgentId: params.agentId
-    });
-  }
+    if (params.recommendation === "fail") {
+      await transitionIn(prisma,task,{
+        taskId: params.taskId,
+        toStatus: "development",
+        reason: params.summary,
+        requestedChanges: params.issuesFound,
+        actorType: params.actorType ?? "agent",
+        actorAgentId: params.agentId
+      });
+    }
 
-  return report;
+    return report;
+  });
 }
 
 export async function submitAcceptanceReport(params: {
@@ -881,39 +896,43 @@ export async function submitAcceptanceReport(params: {
   reason?: string;
   actorType?: "human" | "agent" | "system";
 }) {
-  const task = await getTask(params.taskId);
-  if (!task) {
-    throw new Error("Task not found");
-  }
+  fieldText.parse(params.summary);
+  acceptanceResult.parse(params.decision);
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    if(task.status!=="acceptance")throw new BoardError("任務階段已變更。");
+    if(params.actorType==="agent")await worker(prisma,task,params.agentId!,"pm");
+    else if(params.agentId)await member(prisma,task.projectId,params.agentId,"pm");
 
-  const report = await addAcceptanceReport(params);
+    const report = await addAcceptanceReport(prisma,params);
 
-  if (params.decision === "accepted" && task.status === "acceptance") {
-    await transitionTask({
-      taskId: params.taskId,
-      toStatus: "done",
-      reason: "PM acceptance accepted",
-      actorType: params.actorType ?? "agent",
-      actorAgentId: params.agentId
-    });
-  }
+    if (params.decision === "accepted") {
+      await transitionIn(prisma,task,{
+        taskId: params.taskId,
+        toStatus: "done",
+        reason: "PM acceptance accepted",
+        actorType: params.actorType ?? "agent",
+        actorAgentId: params.agentId
+      });
+    }
 
-  if ((params.decision === "rejected" || params.decision === "needs_more_qa") && task.status === "acceptance") {
-    await transitionTask({
-      taskId: params.taskId,
-      toStatus: "qa",
-      reason: params.reason ?? params.summary,
-      actorType: params.actorType ?? "agent",
-      actorAgentId: params.agentId
-    });
-  }
+    if (params.decision === "rejected" || params.decision === "needs_more_qa") {
+      await transitionIn(prisma,task,{
+        taskId: params.taskId,
+        toStatus: "qa",
+        reason: params.reason ?? params.summary,
+        actorType: params.actorType ?? "agent",
+        actorAgentId: params.agentId
+      });
+    }
 
-  return report;
+    return report;
+  });
 }
 
-export async function getTask(id: string) {
+export async function getTask(id: string, prisma:Tx=client) {
   const task = await prisma.task.findUnique({
-    where: { id },
+    where: { id,project:{archived:false} },
     ...taskIncludeArgs
   });
 
@@ -927,23 +946,15 @@ export async function listAvailableTasks(agentId: string) {
   }
 
   const tasks = await listTasks(agent.projectId);
-  return tasks.filter((task) => {
-    if (task.artifacts.some(a => a.id.startsWith("auto:"))) return false;
-    if (task.currentOwnerAgentId && task.currentOwnerAgentId !== agentId) {
-      return false;
-    }
-
-    if (!task.currentOwnerRole) {
-      return true;
-    }
-
-    return agent.roles.includes(task.currentOwnerRole);
-  });
+  return tasks.filter(task=>workerVisible(agent,task)&&activeTaskStatuses.includes(task.status)&&
+    !taskHasAgentLease(task,agent.id,activeWorkerStatuses));
 }
 
 export async function listCurrentTasksForAgent(agentId: string) {
-  const tasks = (await listTasks()).filter(
-    (task) =>
+  const agent=await getAgent(agentId);
+  if(!agent||agent.status!=="active")return [];
+  const tasks = (await listTasks(agent.projectId)).filter(
+    (task) => !managedTask(task) && canWork(agent,task) &&
       task.currentOwnerAgentId === agentId &&
       task.status !== "done" &&
       taskHasAgentLease(task, agentId, activeWorkerStatuses)
@@ -962,7 +973,7 @@ export async function getAgentInbox(agentId: string) {
     listCurrentTasksForAgent(agentId),
     listAvailableTasks(agentId),
     listQuestionsForAgent(agentId),
-    getAgentWorkloads()
+    getAgentWorkloads(agent.projectId)
   ]);
   const workload = workloads.find((item) => item.agent.id === agentId);
   const queuedTasks = currentTasks.filter((task) => taskHasAgentLease(task, agentId, ["queued"]));
@@ -990,7 +1001,7 @@ export async function getAgentInbox(agentId: string) {
     recommendedNextAction = "answer_question";
     recommendedQuestionId = questions[0].id;
     recommendedReason = "A question is targeted to this agent or one of its roles.";
-  } else if (currentTasks.length > 0) {
+  } else if (currentTasks.length > 0 && (currentTasks.length>queuedTasks.length || capacity.available>0)) {
     recommendedNextAction = "resume_current_task";
     recommendedTaskId = currentTasks[0].id;
     recommendedReason = "This agent has a current resumable task.";
@@ -998,7 +1009,7 @@ export async function getAgentInbox(agentId: string) {
     recommendedNextAction = "claim_available_task";
     recommendedTaskId = availableTasks[0].id;
     recommendedReason = "The agent has capacity and matching available work.";
-  } else if (availableTasks.length > 0) {
+  } else if (availableTasks.length > 0 || queuedTasks.length > 0) {
     recommendedNextAction = "wait";
     recommendedTaskId = availableTasks[0].id;
     recommendedReason = "Matching work exists, but the agent has no free capacity.";
@@ -1019,31 +1030,39 @@ export async function getAgentInbox(agentId: string) {
   };
 }
 
-export async function transitionTask(params: {
+type Transition = {
   taskId: string;
   toStatus: TaskStatus;
   reason?: string;
   requestedChanges?: string[];
   actorType?: "human" | "agent" | "system";
   actorAgentId?: string;
-}) {
-  const task = await getTask(params.taskId);
-  if (!task) {
-    throw new Error("Task not found");
+}
+export function transitionTask(params:Transition & {revision:number}){
+  transitionSchema.parse(params);
+  return boardWrite(async tx=>{
+    const task=await lockTask(tx,params.taskId,"board",params.revision);
+    return transitionIn(tx,task,{...params,actorType:"human",actorAgentId:undefined});
+  });
+}
+
+type Locked = Awaited<ReturnType<typeof lockTask>>;
+async function transitionIn(prisma:Tx, task:Locked, params:Transition){
+  const status=task.status as TaskStatus;
+  if (!canTransition(status, params.toStatus)) {
+    throw new BoardError("任務階段不允許這項變更。");
   }
 
-  if (!canTransition(task.status, params.toStatus)) {
-    throw new Error(`Cannot transition from ${task.status} to ${params.toStatus}`);
-  }
-
-  await prisma.task.update({
-    where: { id: params.taskId },
-    data: {
+  const nextRole=({qa:"qa",development:"engineer",acceptance:"pm"} as Partial<Record<TaskStatus, AgentRole>>)[params.toStatus];
+  const handoff=params.toStatus==="done"||!!nextRole&&nextRole!==task.currentOwnerRole;
+  if(handoff)await closeLeases(prisma,task.id);
+  await writeState(prisma,task,{
+      ...(handoff?{currentOwnerAgentId:null,currentOwnerRole:nextRole??null}:{}),
       status: params.toStatus,
-      previousStatus: params.toStatus === "blocked" || params.toStatus === "stalled" ? task.status : task.previousStatus,
+      previousStatus: params.toStatus === "blocked" || params.toStatus === "stalled" ? status : task.previousStatus,
       transitions: {
         create: {
-          fromStatus: task.status,
+          fromStatus: status,
           toStatus: params.toStatus,
           reason: params.reason,
           requestedChanges: params.requestedChanges ? JSON.stringify(params.requestedChanges) : undefined,
@@ -1051,22 +1070,21 @@ export async function transitionTask(params: {
           actorAgentId: params.actorAgentId
         }
       }
-    }
   });
 
-  const updated = await getTask(params.taskId);
+  const updated = await getTask(params.taskId,prisma);
   if (!updated) {
-    throw new Error("Task not found after transition");
+    throw new BoardError("Task not found after transition");
   }
 
-  await emitAgentEvent({
+  await emitAgentEvent(prisma,{
     type: "task_transitioned",
     targetAgentId: updated.currentOwnerAgentId,
     targetRole: updated.currentOwnerRole,
     taskId: updated.id,
-    reason: params.reason ?? `Task moved from ${task.status} to ${params.toStatus}.`,
+    reason: params.reason ?? `Task moved from ${status} to ${params.toStatus}.`,
     payload: {
-      fromStatus: task.status,
+      fromStatus: status,
       toStatus: params.toStatus,
       requestedChanges: params.requestedChanges ?? []
     }
@@ -1075,62 +1093,63 @@ export async function transitionTask(params: {
   return updated;
 }
 
-export async function updateLease(taskId: string, agentId: string, status: AgentWorkStatus) {
-  const task = await getTask(taskId);
-  if (!task) {
-    throw new Error("Task not found");
+function canWork(agent:Agent,task:{currentOwnerAgentId?:string|null;currentOwnerRole?:string|null;status:string}){
+  const role=task.currentOwnerRole;
+  if(task.currentOwnerAgentId && task.currentOwnerAgentId!==agent.id)return false;
+  if(!agent.roles.some(r=>r!=="observer")||role==="observer")return false;
+  if(role && !agent.roles.includes(role as AgentRole))return false;
+  if(task.status==="qa")return agent.roles.includes("qa");
+  if(task.status==="acceptance")return agent.roles.includes("pm");
+  if(task.status==="development")return agent.roles.includes(role==="reviewer"?"reviewer":"engineer");
+  return Boolean(role || task.currentOwnerAgentId || agent.roles.includes("pm"));
+}
+
+export function workerVisible(agent:Agent,task:Task){
+  return agent.projectId===task.projectId && !managedTask(task) && canWork(agent,task) &&
+    (activeTaskStatuses.includes(task.status)||task.currentOwnerAgentId===agent.id);
+}
+
+async function member(tx:Tx,projectId:string,id:string,role?:AgentRole){
+  const row=await tx.agent.findUnique({where:{id,projectId,status:"active"},...agentIncludeArgs});
+  if(!row||role&&!row.roles.some(r=>r.role===role))throw new BoardError("成員或角色未授權。",403);
+  return toAgent(row);
+}
+
+async function worker(tx:Tx,task:Locked,id:string,role?:AgentRole,acquire=false){
+  const agent=await member(tx,task.projectId,id,role);
+  if(!canWork(agent,task))throw new BoardError("這項工作未指派給此成員或角色。",403);
+  if(!activeTaskStatuses.includes(task.status as TaskStatus))throw new BoardError("工作尚未開放。");
+  if(!acquire){
+    const lease=task.leases.find(l=>l.agentId===id);
+    if(task.currentOwnerAgentId!==id||!lease?.leaseUntil||lease.leaseUntil<=new Date()||
+      !capacityWorkerStatuses.includes(lease.status as AgentWorkStatus))
+      throw new BoardError("請先領取工作，或重新取得有效租約。",403);
   }
+  return agent;
+}
 
-  if (task.artifacts.some(a => a.id.startsWith("auto:"))) throw new Error("此任務由聊天室自動派工管理。");
-  const now = new Date();
-  const leaseUntil = new Date(now.getTime() + 30 * 60 * 1000);
-  if(!task.projectId||!await prisma.agent.count({where:{id:agentId,projectId:task.projectId,project:{archived:false}}}))throw Error("Agent outside project");
-  const existing = task.leases.find((lease) => lease.agentId === agentId);
+function closeLeases(tx:Tx,taskId:string){
+  return tx.taskLease.updateMany({where:{taskId,status:{in:activeWorkerStatuses}},
+    data:{leaseUntil:null,status:"released"}});
+}
 
-  if (existing) {
-    const lease = await prisma.taskLease.update({
-      where: { id: existing.id },
-      data: {
-        status,
-        leaseUntil: status === "released" || status === "completed" ? null : leaseUntil,
-        lastHeartbeatAt: now
-      }
-    });
-
-    return {
-      id: lease.id,
-      agentId: lease.agentId,
-      status: lease.status as AgentWorkStatus,
-      leaseUntil: lease.leaseUntil?.toISOString(),
-      lastHeartbeatAt: lease.lastHeartbeatAt?.toISOString(),
-      attempt: lease.attempt
-    };
-  }
-
-  const lease = await prisma.taskLease.create({
-    data: {
-      taskId,
-      agentId,
-      status,
-      leaseUntil,
-      lastHeartbeatAt: now,
-      attempt: task.leases.length + 1
-    }
+async function updateLease(tx:Tx,task:Locked,agentId:string,status:AgentWorkStatus){
+  const now=new Date();
+  const ended=["released","completed","failed"].includes(status);
+  const data={status,leaseUntil:ended?null:new Date(now.getTime()+1800000),lastHeartbeatAt:now};
+  const taskId=task.id;
+  const lease=await tx.taskLease.upsert({
+    where:{taskId_agentId:{taskId,agentId}},
+    create:{taskId,agentId,...data,attempt:task.leases.length+1},update:data
   });
+  await writeState(tx,task,{currentOwnerAgentId:status==="released"?null:agentId});
+  return {...lease,status,leaseUntil:lease.leaseUntil?.toISOString(),lastHeartbeatAt:now.toISOString()};
+}
 
-  await prisma.task.update({
-    where: { id: taskId },
-    data: { currentOwnerAgentId: agentId }
-  });
-
-  return {
-    id: lease.id,
-    agentId: lease.agentId,
-    status: lease.status as AgentWorkStatus,
-    leaseUntil: lease.leaseUntil?.toISOString(),
-    lastHeartbeatAt: lease.lastHeartbeatAt?.toISOString(),
-    attempt: lease.attempt
-  };
+async function capacity(tx:Tx,agent:Agent,taskId:string){
+  const used=await tx.taskLease.count({where:{agentId:agent.id,taskId:{not:taskId},
+    task:{status:{not:"done"},currentOwnerAgentId:agent.id},status:{in:capacityWorkerStatuses}}});
+  return used<agent.maxConcurrentTasks;
 }
 
 export async function acknowledgeTask(params: {
@@ -1141,106 +1160,112 @@ export async function acknowledgeTask(params: {
   confidence?: number;
   blockers?: string[];
 }) {
-  const lease = await updateLease(params.taskId, params.agentId, "acknowledged");
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    await worker(prisma,task,params.agentId);
+    const lease = await updateLease(prisma, task, params.agentId, "acknowledged");
 
-  if (params.understanding || params.plan?.length || params.blockers?.length || typeof params.confidence === "number") {
-    await prisma.taskArtifact.create({
-      data: {
-        taskId: params.taskId,
-        createdByAgentId: params.agentId,
-        type: "plan",
-        title: "Structured understanding",
-        content: JSON.stringify({
-          understanding: params.understanding,
-          plan: params.plan ?? [],
-          confidence: params.confidence,
-          blockers: params.blockers ?? []
-        })
-      }
-    });
-  }
-
-  await prisma.taskComment.create({
-    data: {
-      taskId: params.taskId,
-      authorType: "agent",
-      authorAgentId: params.agentId,
-      body: params.understanding ? `Acknowledged: ${params.understanding}` : "Task acknowledged."
+    if (params.understanding || params.plan?.length || params.blockers?.length || typeof params.confidence === "number") {
+      await prisma.taskArtifact.create({
+        data: {
+          taskId: params.taskId,
+          createdByAgentId: params.agentId,
+          type: "plan",
+          title: "Structured understanding",
+          content: JSON.stringify({
+            understanding: params.understanding,
+            plan: params.plan ?? [],
+            confidence: params.confidence,
+            blockers: params.blockers ?? []
+          })
+        }
+      });
     }
-  });
 
-  return lease;
-}
-
-export async function claimTask(params: { taskId: string; agentId: string }) {
-  const agent = await getAgent(params.agentId);
-  if (!agent) {
-    throw new Error("Agent not found");
-  }
-
-  const currentTasks = await listTasks(agent.projectId);
-  if(!currentTasks.some(t=>t.id===params.taskId))throw Error("Task outside project");
-  const activeOwnedTasks = currentTasks.filter(
-    (task) =>
-      task.currentOwnerAgentId === params.agentId &&
-      task.id !== params.taskId &&
-      taskHasAgentLease(task, params.agentId, capacityWorkerStatuses)
-  );
-
-  if (activeOwnedTasks.length >= agent.maxConcurrentTasks) {
-    const lease = await updateLease(params.taskId, params.agentId, "queued");
-    await prisma.taskComment.create({
-      data: {
-        taskId: params.taskId,
-        authorType: "system",
-        body: `${agent.name} is at max concurrency. Task queued instead of claimed.`
-      }
-    });
-    return { lease, queued: true };
-  }
-
-  const lease = await updateLease(params.taskId, params.agentId, "claimed");
-  await prisma.taskComment.create({
-    data: {
-      taskId: params.taskId,
-      authorType: "agent",
-      authorAgentId: params.agentId,
-      body: "Task claimed."
-    }
-  });
-  return { lease, queued: false };
-}
-
-export async function heartbeatTask(params: { taskId: string; agentId: string; note?: string }) {
-  const lease = await updateLease(params.taskId, params.agentId, "in_progress");
-
-  if (params.note) {
     await prisma.taskComment.create({
       data: {
         taskId: params.taskId,
         authorType: "agent",
         authorAgentId: params.agentId,
-        body: `Heartbeat: ${params.note}`
+        body: params.understanding ? `Acknowledged: ${params.understanding}` : "Task acknowledged."
       }
     });
-  }
 
-  return lease;
+    return lease;
+  });
+}
+
+export async function claimTask(params: { taskId: string; agentId: string }) {
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    const agent=await worker(prisma,task,params.agentId,undefined,true);
+    const previous=task.leases.find(l=>l.agentId===agent.id);
+    if(previous?.leaseUntil && previous.leaseUntil>new Date() && capacityWorkerStatuses.includes(previous.status as AgentWorkStatus)
+      && previous.status!=="assigned")return {lease:previous,queued:false};
+    if(!await capacity(prisma,agent,task.id)){
+      const lease = await updateLease(prisma, task, params.agentId, "queued");
+      await prisma.taskComment.create({
+        data: {
+          taskId: params.taskId,
+          authorType: "system",
+          body: `${agent.name} is at max concurrency. Task queued instead of claimed.`
+        }
+      });
+      return { lease, queued: true };
+    }
+
+    const lease = await updateLease(prisma, task, params.agentId, "claimed");
+    await prisma.taskComment.create({
+      data: {
+        taskId: params.taskId,
+        authorType: "agent",
+        authorAgentId: params.agentId,
+        body: "Task claimed."
+      }
+    });
+    return { lease, queued: false };
+  });
+}
+
+export async function heartbeatTask(params: { taskId: string; agentId: string; note?: string }) {
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    await worker(prisma,task,params.agentId);
+    const lease = await updateLease(prisma, task, params.agentId, "in_progress");
+
+    if (params.note) {
+      await prisma.taskComment.create({
+        data: {
+          taskId: params.taskId,
+          authorType: "agent",
+          authorAgentId: params.agentId,
+          body: `Heartbeat: ${params.note}`
+        }
+      });
+    }
+
+    return lease;
+  });
 }
 
 export async function releaseTask(params: { taskId: string; agentId: string; reason?: string }) {
-  const lease = await updateLease(params.taskId, params.agentId, "released");
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    const queued=task.leases.some(l=>l.agentId===params.agentId&&l.status==="queued");
+    await worker(prisma,task,params.agentId,undefined,queued);
+    const lease = await updateLease(prisma, task, params.agentId, "released");
 
-  await prisma.taskComment.create({
-    data: {
-      taskId: params.taskId,
-      authorType: "agent",
-      authorAgentId: params.agentId,
-      body: params.reason ? `Released: ${params.reason}` : "Task released."
-    }
+    await prisma.taskComment.create({
+      data: {
+        taskId: params.taskId,
+        authorType: "agent",
+        authorAgentId: params.agentId,
+        body: params.reason ? `Released: ${params.reason}` : "Task released."
+      }
+    });
+
+    return lease;
   });
-
-  return lease;
 }
 
 export async function reportProgress(params: {
@@ -1254,29 +1279,13 @@ export async function reportProgress(params: {
   handoffReady: boolean;
   continuationPrompt?: string;
 }) {
-  const report = await prisma.progressReport.create({
-    data: {
-      taskId: params.taskId,
-      agentId: params.agentId,
-      workerStatus: params.workerStatus,
-      summary: params.summary,
-      nextAction: params.nextAction,
-      needsResponse: params.needsResponse,
-      expectedResponderRole: params.expectedResponderRole,
-      handoffReady: params.handoffReady,
-      continuationPrompt: params.continuationPrompt
-    }
-  });
-
-  await updateLease(params.taskId, params.agentId, params.workerStatus);
-
-  await prisma.taskArtifact.create({
-    data: {
-      taskId: params.taskId,
-      createdByAgentId: params.agentId,
-      type: params.handoffReady ? "implementation_summary" : "plan",
-      title: params.handoffReady ? "Handoff-ready progress report" : "Progress report",
-      content: JSON.stringify({
+  return boardWrite(async prisma=>{
+    const task=await lockTask(prisma,params.taskId,"board");
+    await worker(prisma,task,params.agentId);
+    const report = await prisma.progressReport.create({
+      data: {
+        taskId: params.taskId,
+        agentId: params.agentId,
         workerStatus: params.workerStatus,
         summary: params.summary,
         nextAction: params.nextAction,
@@ -1284,40 +1293,60 @@ export async function reportProgress(params: {
         expectedResponderRole: params.expectedResponderRole,
         handoffReady: params.handoffReady,
         continuationPrompt: params.continuationPrompt
-      })
-    }
-  });
+      }
+    });
 
-  await prisma.taskComment.create({
-    data: {
-      taskId: params.taskId,
-      authorType: "agent",
-      authorAgentId: params.agentId,
-      body: params.needsResponse
-        ? `Waiting for ${params.expectedResponderRole ?? "response"}: ${params.summary}`
-        : `Progress reported: ${params.summary}`
-    }
-  });
+    await updateLease(prisma, task, params.agentId, params.workerStatus);
 
-  return {
-    id: report.id,
-    agentId: report.agentId,
-    workerStatus: report.workerStatus as AgentWorkStatus,
-    summary: report.summary,
-    nextAction: report.nextAction ?? undefined,
-    needsResponse: report.needsResponse,
-    expectedResponderRole: (report.expectedResponderRole as AgentRole | null) ?? undefined,
-    handoffReady: report.handoffReady,
-    continuationPrompt: report.continuationPrompt ?? undefined,
-    createdAt: report.createdAt.toISOString()
-  };
+    await prisma.taskArtifact.create({
+      data: {
+        taskId: params.taskId,
+        createdByAgentId: params.agentId,
+        type: params.handoffReady ? "implementation_summary" : "plan",
+        title: params.handoffReady ? "Handoff-ready progress report" : "Progress report",
+        content: JSON.stringify({
+          workerStatus: params.workerStatus,
+          summary: params.summary,
+          nextAction: params.nextAction,
+          needsResponse: params.needsResponse,
+          expectedResponderRole: params.expectedResponderRole,
+          handoffReady: params.handoffReady,
+          continuationPrompt: params.continuationPrompt
+        })
+      }
+    });
+
+    await prisma.taskComment.create({
+      data: {
+        taskId: params.taskId,
+        authorType: "agent",
+        authorAgentId: params.agentId,
+        body: params.needsResponse
+          ? `Waiting for ${params.expectedResponderRole ?? "response"}: ${params.summary}`
+          : `Progress reported: ${params.summary}`
+      }
+    });
+
+    return {
+      id: report.id,
+      agentId: report.agentId,
+      workerStatus: report.workerStatus as AgentWorkStatus,
+      summary: report.summary,
+      nextAction: report.nextAction ?? undefined,
+      needsResponse: report.needsResponse,
+      expectedResponderRole: (report.expectedResponderRole as AgentRole | null) ?? undefined,
+      handoffReady: report.handoffReady,
+      continuationPrompt: report.continuationPrompt ?? undefined,
+      createdAt: report.createdAt.toISOString()
+    };
+  });
 }
 
 export async function listDispatchCandidates(projectId?:string) {
   const tasks = await listTasks(projectId);
   return tasks.filter(
     (task) =>
-      !task.artifacts.some(a => a.id.startsWith("auto:")) &&
+      !managedTask(task) &&
       activeTaskStatuses.includes(task.status) &&
       Boolean(task.currentOwnerRole) &&
       !task.currentOwnerAgentId
@@ -1352,158 +1381,60 @@ export async function getAgentWorkloads(projectId?:string) {
   });
 }
 
-export async function dispatchTasks(projectId?:string) {
-  const candidates = await listDispatchCandidates(projectId);
-  const workloads = await getAgentWorkloads(projectId);
-  const results: Array<{
-    taskId: string;
-    title: string;
-    status: "assigned" | "queued" | "skipped";
-    agentId?: string;
-    agentName?: string;
-    reason: string;
-  }> = [];
-
-  for (const task of candidates) {
-    const role = task.currentOwnerRole;
-    if (!role) {
-      results.push({
-        taskId: task.id,
-        title: task.title,
-        status: "skipped",
-        reason: "Task has no owner role."
-      });
-      continue;
-    }
-
-    const matchingWorkloads = workloads
-      .filter(({ agent }) => agent.projectId===task.projectId && agent.status === "active" && agent.roles.includes(role))
-      .sort((a, b) => b.capacity - a.capacity || a.activeTaskCount - b.activeTaskCount || a.agent.name.localeCompare(b.agent.name));
-
-    const selected = matchingWorkloads[0];
-    if (!selected) {
-      await prisma.taskComment.create({
-        data: {
-          taskId: task.id,
-          authorType: "system",
-          body: `Dispatch skipped: no active agent has role ${role}.`
-        }
-      });
-      results.push({
-        taskId: task.id,
-        title: task.title,
-        status: "skipped",
-        reason: `No active agent has role ${role}.`
-      });
-      continue;
-    }
-
-    const leaseStatus: AgentWorkStatus = selected.capacity > 0 ? "assigned" : "queued";
-    const lease = await updateLease(task.id, selected.agent.id, leaseStatus);
-    await emitAgentEvent({
-      type: leaseStatus === "assigned" ? "task_assigned" : "task_queued",
-      targetAgentId: selected.agent.id,
-      taskId: task.id,
-      reason:
-        leaseStatus === "assigned"
-          ? `Task dispatched to ${selected.agent.name}.`
-          : `Task queued for ${selected.agent.name}; agent is at capacity.`,
-      payload: {
-        title: task.title,
-        status: task.status,
-        priority: task.priority,
-        ownerRole: role,
-        workerStatus: leaseStatus
+export async function dispatchTasks(projectId:string) {
+  return boardWrite(async tx=>{
+    await lockProject(tx,projectId);
+    const agents=(await tx.agent.findMany({where:{projectId,status:"active"},...agentIncludeArgs})).map(toAgent);
+    const tasks=await tx.task.findMany({where:{projectId,currentOwnerAgentId:null,
+      status:{in:activeTaskStatuses},currentOwnerRole:{not:null},artifacts:{none:managed},
+      NOT:{id:{startsWith:"job-"}}},include:{leases:true,artifacts:{select:{id:true}}},
+      orderBy:[{priority:"desc"},{updatedAt:"asc"},{id:"asc"}]});
+    const loads=await Promise.all(agents.map(async agent=>({agent,free:agent.maxConcurrentTasks-
+      await tx.taskLease.count({where:{agentId:agent.id,status:{in:capacityWorkerStatuses},
+        task:{status:{not:"done"},currentOwnerAgentId:agent.id}}})})));
+    const results=[];
+    for(const task of tasks){
+      const best=loads.filter(x=>canWork(x.agent,task)).sort((a,b)=>b.free-a.free||a.agent.id.localeCompare(b.agent.id))[0];
+      const base={taskId:task.id,title:task.title};
+      if(!best){
+        results.push({...base,status:"skipped",reason:"沒有符合角色的啟用成員。"});
+        continue;
       }
-    });
-    await prisma.taskComment.create({
-      data: {
-        taskId: task.id,
-        authorType: "system",
-        body:
-          leaseStatus === "assigned"
-            ? `Dispatched to ${selected.agent.name} for role ${role}.`
-            : `Queued for ${selected.agent.name}; agent is at capacity.`
-      }
-    });
-
-    selected.activeTaskCount += 1;
-    selected.capacity = Math.max(selected.agent.maxConcurrentTasks - selected.activeTaskCount, 0);
-
-    results.push({
-      taskId: task.id,
-      title: task.title,
-      status: lease.status === "queued" ? "queued" : "assigned",
-      agentId: selected.agent.id,
-      agentName: selected.agent.name,
-      reason:
-        lease.status === "queued"
-          ? "Agent matched but is at capacity."
-          : "Agent matched by role and has capacity."
-    });
-  }
-
-  return results;
+      const status=best.free>0?"assigned":"queued";
+      const agentId=best.agent.id;
+      if(best.free>0)best.free--;
+      await updateLease(tx,task,agentId,status);
+      const reason=best.agent.name+(status==="assigned"?" 已取得任務。":" 已排隊等候。");
+      await emitAgentEvent(tx,{type:"task_"+status,targetAgentId:agentId,taskId:task.id,reason,
+        payload:{title:task.title,status:task.status,priority:task.priority,ownerRole:task.currentOwnerRole,workerStatus:status}});
+      await tx.taskComment.create({data:{taskId:task.id,authorType:"system",body:reason}});
+      results.push({...base,status,agentId,agentName:best.agent.name,reason});
+    }
+    return results;
+  });
 }
 
-export async function scanWatchdog(now = new Date(),projectId?:string) {
-  const staleTasks = await prisma.task.findMany({
-    where: {
-      projectId,project:{archived:false},status: { notIn: ["done", "stalled"] },
-      leases: {
-        some: {
-          status: { in: activeWorkerStatuses },
-          leaseUntil: { lt: now }
-        }
-      }
-    },
-    include: {
-      leases: true
+export async function scanWatchdog(now:Date,projectId:string) {
+  return boardWrite(async tx=>{
+    await lockProject(tx,projectId);
+    const expired={status:{in:activeWorkerStatuses},leaseUntil:{lt:now}};
+    const tasks=await tx.task.findMany({where:{projectId,status:{notIn:["done","stalled"]},
+      leases:{some:expired},artifacts:{none:managed},NOT:{id:{startsWith:"job-"}}},
+      include:{leases:{where:expired}}});
+    const results=[];
+    for(const task of tasks){
+      const lease=task.leases.find(l=>l.agentId===task.currentOwnerAgentId);
+      if(!lease)continue;
+      const claimed=await tx.taskLease.updateMany({where:{id:lease.id,...expired},
+        data:{status:"released",leaseUntil:null}});
+      if(!claimed.count)continue;
+      const reason="租約到期，請確認後接續工作。";
+      await writeState(tx,task,{previousStatus:task.status,status:"stalled",
+        comments:{create:{authorType:"system",body:reason}},
+        transitions:{create:{fromStatus:task.status,toStatus:"stalled",actorType:"system",reason}}});
+      await emitAgentEvent(tx,{type:"task_stalled",targetAgentId:lease.agentId,taskId:task.id,reason});
+      results.push({taskId:task.id,title:task.title,fromStatus:task.status,toStatus:"stalled",expiredLeaseCount:1,reason});
     }
+    return results;
   });
-
-  const results = [];
-
-  for (const task of staleTasks) {
-    const expiredLeases = task.leases.filter(
-      (lease) =>
-        activeWorkerStatuses.includes(lease.status as AgentWorkStatus) &&
-        lease.leaseUntil &&
-        lease.leaseUntil.getTime() < now.getTime()
-    );
-    const reason = `Watchdog marked task stalled because ${expiredLeases.length} active lease(s) expired.`;
-
-    await prisma.task.update({
-      where: { id: task.id },
-      data: {
-        previousStatus: task.status,
-        status: "stalled",
-        comments: {
-          create: {
-            authorType: "system",
-            body: reason
-          }
-        },
-        transitions: {
-          create: {
-            fromStatus: task.status,
-            toStatus: "stalled",
-            reason,
-            actorType: "system"
-          }
-        }
-      }
-    });
-
-    results.push({
-      taskId: task.id,
-      title: task.title,
-      fromStatus: task.status,
-      toStatus: "stalled",
-      expiredLeaseCount: expiredLeases.length,
-      reason
-    });
-  }
-
-  return results;
 }

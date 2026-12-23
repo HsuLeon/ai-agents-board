@@ -1,3 +1,5 @@
+import {UserError} from "@/lib/reply-stream";
+import {lockProject,lockTask,writeState} from "./board-write";
 import {latest as coordination} from "./coordination-store";
 import {isActive as coordinating} from "./coordination";
 import {policy} from "./agent-memory";
@@ -46,21 +48,21 @@ async function resolveMember(f:Flow) {
   const m = await getAgent(expected.id);
   if (!m || !m.roles.includes(role) || m.status!=="active" || m.name!==expected.name ||
       !["ollama","claude","codex"].includes(m.provider) || sourceLabel(m as Member)!==expected.source) {
-    throw Error(expected.name+" 的角色、狀態或來源已變更。請還原設定或重新立案。");
+    throw new UserError(expected.name+" 的角色、狀態或來源已變更。請還原設定或重新立案。");
   }
   const cfg=await info(f.roomId);
-  if((cfg.restricted||cfg.space?.local)&&m.provider!=="ollama" || cfg.space&&!canRead(m as Member))throw Error("工作區讀取授權或地端限制不符。");
-  if(m.provider!=="ollama"&&(await policy(f.roomId)).mode!=="full")throw Error("雲端派工需完整分享授權。");
+  if((cfg.restricted||cfg.space?.local)&&m.provider!=="ollama" || cfg.space&&!canRead(m as Member))throw new UserError("工作區讀取授權或地端限制不符。");
+  if(m.provider!=="ollama"&&(await policy(f.roomId)).mode!=="full")throw new UserError("雲端派工需完整分享授權。");
   if(f.project) {
     const missing=missingTools(m as Member,f.project,role);
-    if(missing.length) throw Error(m.name+" 已關閉"+missing.join("、")+"。請檢查權限後重試。");
+    if(missing.length) throw new UserError(m.name+" 已關閉"+missing.join("、")+"。請檢查權限後重試。");
   }
   return m as Member;
 }
 
 export async function startFlow(data:z.infer<typeof startSchema>, team:Member[]) {
   const taskId = "job-"+data.key;
-  const old = await prisma.task.findUnique({where:{id:taskId},select:{roomId:true}});
+  const old = await prisma.task.findUnique({where:{id:taskId,projectId:data.projectId},select:{roomId:true}});
   if (old?.roomId) return Response.json({roomId:old.roomId});
   if(data.decision && !data.roomId) return conflict("請回到原討論串確認。");
   if(!data.decision && (!data.goal || data.goal.length>16000)) return conflict("請填寫需求，最多 16,000 字。");
@@ -89,6 +91,7 @@ export async function startFlow(data:z.infer<typeof startSchema>, team:Member[])
     const room=data.roomId?await tx.chatRoom.findUnique({where:{id:data.roomId}}):await tx.chatRoom.create({data:{name:data.title,projectId:data.projectId!}});
     if(!room || room.name.startsWith(archivePrefix)) return null;
     const roomId=room.id;
+    await lockProject(tx,room.projectId);
     if(coordinating(await coordination(roomId,tx)))return null;
     const meeting=await readMeeting(roomId,tx);
     const cfg=await info(roomId,tx);
@@ -143,6 +146,7 @@ async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:s
   return prisma.$transaction(async tx => {
     if(next.phase==="running"&&prev.phase!=="running"&&coordinating(await coordination(roomId,tx)))return null;
     if (meta.resuming && await resumeBlock(prev,tx)) return null;
+    const task=await lockTask(tx,taskId,"chat");
     const where = {id:artifact(roomId),taskId,content:JSON.stringify(prev)};
     const claimed = await tx.taskArtifact.updateMany({where,data:{content:JSON.stringify(next)}});
     if (!claimed.count) return null;
@@ -166,7 +170,7 @@ async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:s
       await tx.qaReport.create({data:{taskId,agentId:actor.id,summary:output,
         recommendation:next.index===1 || /^REVISE\b/i.test(output) ? "fail" : next.unverified ? "needs_human_review" : "pass"}});
     }
-    await tx.task.update({where:{id:taskId},data:{
+    await writeState(tx,task,{
       status:boardStatus(next), currentOwnerAgentId:active ? next.roster[owner].id : null,
       currentOwnerRole:active ? owner : null,
       transitions:{create:{fromStatus:boardStatus(prev),toStatus:boardStatus(next),
@@ -175,7 +179,7 @@ async function advance(prev:Flow, change:Partial<Flow>, output?:string, proof?:s
       ...(output ? {progressReports:{create:{agentId:actor.id,workerStatus:"progress_reported",
         summary:stageLabel(prev)+"回覆已記錄",nextAction:label,handoffReady:true}}} : {}),
       ...(next.phase==="done" ? {acceptanceReports:{create:{summary:"使用者確認交付",decision:"accepted"}}} : {})
-    }});
+    });
     await tx.chatRoom.update({where:{id:roomId},data:{updatedAt:new Date()}});
     return next;
   });
@@ -241,7 +245,7 @@ async function runOperation(f:Flow,signal:AbortSignal) {
       signal.throwIfAborted();
       return advance(f,{operation:undefined,checks,note:"已取得測試紀錄。"},checks,undefined,meta);
     }
-    if(f.operation!=="pack" || !f.checks) throw Error("缺少測試紀錄，無法打包。");
+    if(f.operation!=="pack" || !f.checks) throw new UserError("缺少測試紀錄，無法打包。");
     const release=await pack(f);
     signal.throwIfAborted();
     return advance(f,{operation:undefined,index:4,note:"已打包，交由 PM 彙整。"},
@@ -272,7 +276,7 @@ async function projectReply(f:Flow,answer:string,source:string,signal:AbortSigna
     try {
       return reply({tests:casesFrom(answer),operation:"test",note:"已取得 QA 案例。"});
     } catch(e) {
-      return reply({phase:"failed",note:(e as Error).message});
+      return reply({phase:"failed",note:e instanceof UserError?e.message:"建置或驗證未完成。"});
     }
   }
   if(f.index===2 || f.index===3) {
@@ -305,7 +309,7 @@ function schedule(f:Flow) {
         if (saved?.revision!==state.revision || controller.signal.aborted) return;
         const {body:answer,model} = await complete(m,prompt,controller.signal,{roomId:state.roomId,purpose:"full"});
         if (controller.signal.aborted) return;
-        if (!answer) throw Error("未收到回覆，請重新派發此階段。");
+        if (!answer) throw new UserError("未收到回覆，請重新派發此階段。");
         if(state.project) {
           await resolveMember(state);
           state=await projectReply(state,answer,replyLabel(m,model),controller.signal);
@@ -326,7 +330,7 @@ function schedule(f:Flow) {
       }
     } catch(error) {
       if (state && !controller.signal.aborted) {
-        const detail = error instanceof Error && /[\u4e00-\u9fff]/.test(error.message) ? error.message : "連線逾時或服務中斷，請檢查模型後重試。";
+        const detail = error instanceof UserError ? error.message : "連線逾時或服務中斷，請檢查模型後重試。";
         await advance(state,{phase:"failed",note:detail});
       }
     } finally {
@@ -390,7 +394,7 @@ async function resumeFlow(f:Flow, preview:boolean):Promise<Response> {
 
   if (phase==="running") {
     try { await resolveMember(f); }
-    catch (error) { return conflict(error instanceof Error ? error.message : "請確認目前成員的權限。"); }
+    catch (error) { return conflict(error instanceof UserError ? error.message : "請確認目前成員的權限。"); }
   }
   const note = phase==="running" ? "" : next+"。";
   const updated = await advance(f,{phase,note,resumePhase:undefined},undefined,undefined,{resuming:true});

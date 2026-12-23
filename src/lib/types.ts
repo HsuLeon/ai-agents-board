@@ -168,6 +168,7 @@ export type TaskTransition = {
 };
 
 export type Task = {
+  revision: number;
   projectId?:string;
   id: string;
   title: string;

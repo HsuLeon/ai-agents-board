@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAgent, getAgentByToken } from "./db";
+import { getAgentByToken } from "./db";
 
 export async function authenticateAgent(request: NextRequest) {
   const authorization = request.headers.get("authorization");
@@ -21,22 +21,11 @@ export async function authenticateAgent(request: NextRequest) {
       };
     }
 
+    const selected=request.headers.get("x-board-member");
+    if(selected && selected!==agent.id)
+      return {error:NextResponse.json({error:"權杖與選定的成員不符。"},{status:403})};
     return { agent };
   }
 
-  const agentId = request.headers.get("x-agent-id");
-  if (!agentId) {
-    return {
-      error: NextResponse.json({ error: "Missing Authorization bearer token or X-Agent-Id header" }, { status: 401 })
-    };
-  }
-
-  const agent = await getAgent(agentId);
-  if (!agent) {
-    return {
-      error: NextResponse.json({ error: "Unknown agent" }, { status: 401 })
-    };
-  }
-
-  return { agent };
+  return {error:NextResponse.json({error:"Missing bearer token"},{status:401})};
 }

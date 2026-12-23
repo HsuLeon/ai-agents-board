@@ -1,3 +1,4 @@
+import { requireOperator } from "@/lib/operator";
 import {activeProject} from "@/lib/projects";
 import { label } from "@/lib/ui-text";
 import Link from "next/link";
@@ -57,6 +58,7 @@ export default async function QuestionsPage({
 
   async function answerQuestionAction(formData: FormData) {
     "use server";
+    await requireOperator();
 
     const questionId = String(formData.get("questionId") ?? "");
     const answer = String(formData.get("answer") ?? "").trim();
@@ -67,7 +69,7 @@ export default async function QuestionsPage({
     }
 
     await answerTaskQuestion({
-      id: questionId,
+      id: questionId,projectId,
       answer,
       resolve: true,
       createDecision,

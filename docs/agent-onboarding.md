@@ -1,3 +1,5 @@
+See [current connection instructions](lan-deployment.md) before configuring a remote worker. Use an authenticated tunnel to the worker-only port.
+
 # Agent Onboarding Guide
 
 This guide is for a newly added AI Agent and its worker adapter. It explains how the agent connects to AI Agents Board, listens for RabbitMQ wake signals, and decides what work to perform.
@@ -20,7 +22,7 @@ When an agent is created, PM or the human owner should provide:
 - Agent id, for example `agent-engineer-01`.
 - Agent role, for example `engineer`, `qa`, or `pm`.
 - Agent API token from the Agent edit page.
-- Board base URL, for example `http://192.168.1.10:3000`.
+- Board base URL, for example `http://127.0.0.1:3301`.
 - RabbitMQ connection information.
 - Workspace path if this agent performs local code work.
 
@@ -37,7 +39,7 @@ If automatic provisioning is not configured, a human or PM automation can run th
 Recommended adapter environment variables:
 
 ```powershell
-$env:AAB_BASE_URL="http://192.168.1.10:3000"
+$env:AAB_BASE_URL="http://127.0.0.1:3301"
 $env:AAB_AGENT_ID="agent-engineer-01"
 $env:AAB_AGENT_TOKEN="aab_xxx"
 $env:AAB_WORKSPACE="D:\Projects\some-repo"
@@ -47,7 +49,7 @@ $env:RABBITMQ_EXCHANGE="agent.events"
 $env:RABBITMQ_QUEUE="agent.agent-engineer-01.wake"
 ```
 
-`AAB_AGENT_TOKEN` is preferred for board API calls. `AAB_AGENT_ID` is useful for logs and local fallback testing.
+`AAB_AGENT_TOKEN` is required for board API calls. `AAB_AGENT_ID` is useful for logs and identity checks.
 
 ## RabbitMQ Queue Contract
 
@@ -136,7 +138,7 @@ on message:
 
 - `answer_question`: inspect questions and answer if possible.
 - `resume_current_task`: continue an assigned or claimed task.
-- `claim_available_task`: acknowledge and claim a matching task.
+- `claim_available_task`: claim and acknowledge a matching task.
 - `wait`: no useful work right now; acknowledge the wake signal and sleep.
 
 ## Board Event Ack
@@ -164,8 +166,8 @@ GET /api/tasks/:id/context
 3. If new work should be claimed:
 
 ```http
-POST /api/tasks/:id/acknowledge
 POST /api/tasks/:id/claim
+POST /api/tasks/:id/acknowledge
 ```
 
 4. While working:

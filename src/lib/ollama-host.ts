@@ -1,3 +1,4 @@
+import {UserError} from "@/lib/reply-stream";
 import {isIPv4} from "node:net";
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
@@ -12,7 +13,7 @@ export function validHost(host:string){
   return a===10||a===172&&b>=16&&b<=31||a===192&&b===168;
 }
 export function checkedHost(host:string){
-  if(!validHost(host))throw Error("請輸入區網 IPv4 位址，例如 192.168.1.50。本機請用 127.0.0.1。");
+  if(!validHost(host))throw new UserError("請輸入區網 IPv4 位址，例如 192.168.1.50。本機請用 127.0.0.1。");
   return host;
 }
 

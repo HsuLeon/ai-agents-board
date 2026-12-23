@@ -163,7 +163,7 @@ export function SpaceDialog({initial,close,control,busy}:{initial:Tab;close:()=>
               onChange={e=>root(i,{path:e.target.value})}/>
               <button className="tool" title="移除來源" disabled={scope.roots.length===1}
                 onClick={()=>change({roots:scope.roots.filter((_,j)=>j!==i),exclude:[]})}><Trash2 size={16}/></button></div>
-            <label><input type="checkbox" checked={r.local} onChange={e=>root(i,{local:e.target.checked})}/>僅限地端</label>
+            <label><input type="checkbox" checked={r.local} onChange={e=>root(i,{local:e.target.checked})}/>僅限本機與信任區網</label>
             <label><input type="checkbox" disabled={scope.depth==="focus"} checked={scope.depth!=="focus"&&r.write} onChange={e=>root(i,{write:e.target.checked})}/>允許核准後修改</label>
           </div>)}
           <button className="outline" disabled={scope.roots.length>=12} onClick={()=>change({roots:[...scope.roots,empty]})}><FolderPlus size={16}/>加入來源</button>
@@ -174,6 +174,7 @@ export function SpaceDialog({initial,close,control,busy}:{initial:Tab;close:()=>
           </div>
           <small>{{focus:"唯讀。提供前兩層目錄與資產名稱節錄，依路徑選最多 12 份文字檔，從關鍵字附近各取最多 1,200 字，單獨指定檔案取 6,000 字。支援 Big5 備援解碼。需要全文請改選其他深度。",quick:"說明文件與常見入口檔。",standard:"入口檔與前兩層檔案，略過一般測試路徑和鎖定檔。",deep:"遞迴閱讀，略過常見產生檔。",full:"全部符合格式的檔案。"}[scope.depth]}
             明確指定的檔案與關鍵字優先納入。略過隱藏、機密、相依目錄和連結。支援 UTF-8、PDF 文字層、DOCX 與 XLSX 文字。</small>
+          <small>Ollama 使用 HTTP，跨機傳輸未加密。啟用中的地端成員為 {board.members.filter(a=>a.status==="active"&&a.provider==="ollama").map(a=>a.name+" @ "+a.ollamaHost).join("、")||"無"}。</small>
           <small>{scope.roots.some(r=>r.local)||info?.restricted?"只要一個來源限地端，全組資料都限地端。使用後該串持續限地端。" :board.sharing?.mode==="full"?"允許受邀雲端模型閱讀快照。請核對敏感資料。":"尚未授權雲端閱讀原文，請先由地端成員完成閱讀。"}</small>
           {!!scope.exclude.length&&<button className="outline" onClick={()=>change({exclude:[]})}>清除手動排除（{scope.exclude.length}）</button>}
           <div className="space-actions">

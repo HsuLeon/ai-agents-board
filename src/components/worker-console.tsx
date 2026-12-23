@@ -112,10 +112,11 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
 
     const headers = new Headers(init?.headers);
     headers.set("Content-Type", "application/json");
+    headers.set("X-Board-Member",agentId);
     if (bearerToken.trim()) {
       headers.set("Authorization", `Bearer ${bearerToken.trim()}`);
     } else {
-      headers.set("X-Agent-Id", agentId);
+      throw new Error("請輸入成員的 Bearer 權杖。");
     }
 
     const response = await fetch(path, {
@@ -204,7 +205,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
   const curlExample = selectedTask
     ? `curl -X POST http://localhost:3000/api/tasks/${selectedTask.id}/progress \\
   -H "Content-Type: application/json" \\
-  -H "${bearerToken.trim() ? `Authorization: Bearer ${bearerToken.trim()}` : `X-Agent-Id: ${agentId || "AGENT_ID"}`}" \\
+  -H "Authorization: Bearer <agent-token>" \\
   -d '${JSON.stringify(
     {
       workerStatus: "progress_reported",
@@ -226,7 +227,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
         <div className="worker-controls">
           <label className="field">
             <span>成員</span>
-            <select value={agentId} onChange={(event) => setAgentId(event.target.value)}>
+            <select value={agentId} onChange={(event) => {setBearerToken("");setAgentId(event.target.value);}}>
               {agents.map((agent) => (
                 <option value={agent.id} key={agent.id}>
                   {agent.name} ({label(agent.provider)}, {agent.roles.map(label).join("、")})
@@ -251,7 +252,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
           <input
             value={bearerToken}
             onChange={(event) => setBearerToken(event.target.value)}
-            placeholder="API 權杖（選填）"
+            type="password" autoComplete="off" placeholder="成員 API 權杖（必填）"
           />
         </label>
 
@@ -472,8 +473,7 @@ export function WorkerConsole({ agents, tasks }: WorkerConsoleProps) {
         <div className="panel">
           <h2>API 規格</h2>
           <p className="muted">
-            正式執行端請使用 <code>Authorization: Bearer token</code>。本機主控台也可以使用
-            <code>X-Agent-Id</code> 進行測試。
+            執行端與本機測試都需要成員的 Bearer 權杖。
           </p>
           <pre>{curlExample}</pre>
         </div>
