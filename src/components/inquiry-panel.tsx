@@ -2,9 +2,9 @@
 import {useState} from "react";
 import {Modal} from "./chat-dialogs";
 import {api,useWorkspace} from "./workspace";
-type Summary={masked?:string[];scanned:number;skipped:number;limited:boolean;reason:string;total:number;counts:Record<string,number>};
+type Summary={directory?:{files:number;folders:number;direct?:number};masked?:string[];scanned:number;skipped:number;limited:boolean;reason:string;total:number;counts:Record<string,number>};
 type Entry={id:string;actor:string;purpose:string;createdAt:string;summary:Summary;request:{terms:string[];path:string;tool:string}};
-type Page=Summary & {id:string;page:number;pages:number;matched:number;filter:string;changed?:boolean;hits:{file:string;line:number;term:string;text:string}[]};
+type Page=Summary & {id:string;page:number;pages:number;matched:number;filter:string;changed?:boolean;hits:{file:string;line:number;term:string;text:string;parent?:{line:number;text:string}}[]};
 export function InquiryPanel(){
  const {board}=useWorkspace(),{roomId}=board;
  const [entries,set]=useState<Entry[]>(),[page,show]=useState<Page>(),[busy,wait]=useState(false),[error,fail]=useState("");
@@ -36,7 +36,8 @@ export function InquiryPanel(){
    {entries.map(r=><option key={r.id} value={r.id}>{new Date(r.createdAt).toLocaleString("zh-TW")} · {r.actor} · {r.id.slice(0,8)} · {r.request.terms.join(" / ")||r.request.path||r.request.tool} · {r.summary.total} 筆</option>)}
   </select>
   {page&&<>
-   <p>{entries.find(x=>x.id===page.id)?.purpose} · {page.id}<br/>掃描 {page.scanned} 份 · 略過 {page.skipped} 項 · {page.limited?"部分結果 · "+page.reason:"此範圍已查完"} · 共 {page.total} 筆</p>
+   <p>{entries.find(x=>x.id===page.id)?.purpose} · {page.id}<br/>掃描 {page.scanned} 份 · 略過 {page.skipped} 項 · {page.limited?"部分結果 · "+page.reason:page.skipped?"本批已結束，含略過項目":"此範圍已查完"} · 共 {page.total} 筆</p>
+   {page.directory&&<p>本批清單 · 子樹檔案 {page.directory.files} 份{page.directory.direct!==undefined?"（其中本層 "+page.directory.direct+" 份）":""} · 目錄 {page.directory.folders} 個（含符合條件的目錄本身）</p>}
    {!!page.masked?.length&&<p>疑似憑證已遮蔽（最多列 50 份） · {page.masked.join("、")}</p>}
    {page.limited&&!page.changed&&board.project?.investigate&&<button disabled={busy} onClick={()=>void refresh(undefined,1,"",{tool:"continue_scan",id:page.id})}>接續掃描並另存下一批</button>}
    {page.changed&&<p role="alert">來源、授權或版本已變更，以下只供歷史追溯。</p>}
@@ -46,7 +47,7 @@ export function InquiryPanel(){
    <div><button disabled={busy||page.page<=1} onClick={()=>void refresh(page.id,page.page-1,page.filter)}>上一頁</button>
     <span>{page.matched} 筆 · 本頁 {page.hits.length} 筆 · {page.pages?page.page:0} / {page.pages} 頁</span>
     <button disabled={busy||page.page>=page.pages} onClick={()=>void refresh(page.id,page.page+1,page.filter)}>下一頁</button></div>
-   <section key={page.id+page.page+page.filter}>{page.hits.map((h,i)=><article key={i}><b>{h.file} {h.line?"L"+h.line:""}</b><pre>{h.text}</pre></article>)}</section>
+   <section key={page.id+page.page+page.filter}>{page.hits.map((h,i)=><article key={i}><b>{h.file} {h.line?"L"+h.line:""}</b>{h.parent&&<p>所屬項目 L{h.parent.line} · {h.parent.text}</p>}<pre>{h.text}</pre></article>)}</section>
   </>}
   </div>
  </Modal>}

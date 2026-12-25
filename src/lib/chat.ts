@@ -10,6 +10,7 @@ export type Catalog = { defaultModel?:string; options:{value:string; label:strin
 export type OllamaConnection={ollamaHost:string;ollamaReachable:boolean;models:string[]};
 export type Health = { hosts?:OllamaConnection[]; codex: boolean; claude: boolean; models: string[]; ollamaHost?: string; ollamaReachable?: boolean };
 export type ReplyEvent = {
+  inquiryIds?:string[];
   at?:number;
   label:string;
   detail?:string;

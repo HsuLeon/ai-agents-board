@@ -228,8 +228,8 @@ async function step(m:Meeting,signal:AbortSignal) {
     const notes=(keep:Budget)=>[limited?"":member.notes,personal(keep)?"個人記憶（僅供參考）"+personal(keep):"",
       !limited&&claimed.prep?"我的會前筆記（僅供參考）"+latest(Object.values(claimed.prep.readers[m.cursor].notes),keep.notes).join("\n").slice(0,7000):""].filter(Boolean).join("\n");
     const view=limited?{...claimed,prep:undefined,context:""}:claimed;
-    const evidence=claimed.participants.every(isLocalParticipant)&&["clarify","options","propose","critique","revise"].includes(m.stage)?await research(m.roomId,agent,m.topic+"\n"+m.brief,signal,sharing.revision):"";
-    const {body,model}=await complete(agent,keep=>agenda({...view,context:latest(view.context.split("\n"),keep.history).join("\n")},notes(keep))+(keep.evidence||!evidence?evidence:"\n調查證據因篇幅省略，須標明未驗證。"),signal,{roomId:m.roomId,purpose:"discussion",retry:true,label:"團隊討論",revision:sharing.revision},localFormat(claimed));
+    const evidence=claimed.participants.every(isLocalParticipant)&&["clarify","options","propose","critique","revise"].includes(m.stage)?await research(m.roomId,agent,m.topic+"\n"+m.brief,signal,sharing.revision):undefined;
+    const {body,model}=await complete(agent,keep=>agenda({...view,context:latest(view.context.split("\n"),keep.history).join("\n")},notes(keep))+(evidence?.(keep.evidence)??""),signal,{roomId:m.roomId,purpose:"discussion",retry:true,label:"團隊討論",revision:sharing.revision},localFormat(claimed));
     if(signal.aborted) return null;
     const next=structuredClone(claimed);
     const output=applyAnswer(next,actor,body.slice(0,12000));

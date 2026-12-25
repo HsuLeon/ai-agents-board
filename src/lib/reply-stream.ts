@@ -16,7 +16,7 @@ export async function modelFailure(response:Response){
   return new UserError(code+"，請檢查模型設定與服務紀錄。");
 }
 
-export type Progress={stage:"waiting"|"thinking"|"writing";delta?:string};
+export type Progress={stage:"waiting"|"thinking"|"writing";note?:string;delta?:string};
 
 const maxLineLength=2_000_000;
 function checkLength(line:string){

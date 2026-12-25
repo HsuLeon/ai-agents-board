@@ -48,7 +48,7 @@ function ReplyHistory({message}:{message:Message}) {
   if(events.length>2)summary.push(events[events.length-2].label);
   if(events.length>1)summary.push(recent.label);
   return <details className="reply-history">
-    <summary>判斷紀錄 · {summary.join(" → ")}</summary>
+    <summary>{message.source==="單人唯讀調查"?"查證過程":"判斷紀錄"} · {summary.join(" → ")}</summary>
     <ol>{events.map((event,index)=>
       <li key={index}>
         {event.at&&<time dateTime={new Date(event.at).toISOString()}>{new Date(event.at).toLocaleString("zh-TW",{hour12:false})}</time>}
@@ -387,7 +387,7 @@ export default function Studio() {
           const reply = await api<Message|{suggestion:string}>("reply", {roomId,single:retry?.single, messageId:message.id, agentId:agent.id}, ctrl.signal,
             agent.provider==="ollama"?event=>{
               if(ctrl.signal.aborted)return;
-              setBusy(agent.name+" · "+({waiting:"等待模型回應",thinking:"思考中",writing:"生成回覆中"})[event.stage]);
+              setBusy(agent.name+" · "+(event.note??({waiting:"等待模型回應",thinking:"思考中",writing:"生成回覆中"})[event.stage]));
               if(event.delta)setPartial(text=>text+event.delta);
             }:undefined);
           if("suggestion" in reply){

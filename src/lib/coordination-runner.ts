@@ -228,9 +228,9 @@ async function step(c:Coordination,signal:AbortSignal){
   if(!claimed)return null;
   try{
     signal.throwIfAborted();
-    const evidence=c.liveSearch&&!c.shared&&c.stage==="exchange"?await research(c.roomId,a,[c.topic,c.queue[0].question,JSON.stringify(c.investigation?.result?.matches.map(m=>({term:m.term,count:m.count,provided:m.provided})))].join("\n"),signal,sharing.revision,true):"";
+    const evidence=c.liveSearch&&!c.shared&&c.stage==="exchange"?await research(c.roomId,a,[c.topic,c.queue[0].question,JSON.stringify(c.investigation?.result?.matches.map(m=>({term:m.term,count:m.count,provided:m.provided})))].join("\n"),signal,sharing.revision,true):undefined;
     if(local)reportActivity(claimed,"waiting");
-    const {body}=await complete(a,keep=>render(keep)+(keep.evidence?evidence:evidence?"\n補充調查因篇幅略去，請註明限制。":""),signal,
+    const {body}=await complete(a,keep=>render(keep)+(evidence?.(keep.evidence)??""),signal,
       {roomId:c.roomId,purpose:"discussion",label:"協調 · "+stages[c.stage],repeated:!!claimed.note,revision:sharing.revision},format,
       local ? event=>reportActivity(claimed,event.stage) : undefined);
     signal.throwIfAborted();
